@@ -138,7 +138,7 @@ terraform -chdir=infra/terraform/production validate
 
 ### CI reliability
 
-The required `CI / validate` job aggregates the Linux `checks` job and the
+The required `validate` job in CI aggregates the Linux `checks` job and the
 Windows formatting job. It fails if either dependency fails, is skipped, or
 is cancelled. On Linux, formatting, lint, typechecking, tests, contract
 compatibility, and builds continue independently after a successful `npm ci`
@@ -173,7 +173,7 @@ The validation job has only `contents: read`; the deployment job alone receives
 OIDC permission and the development environment. This deliberately repeats CI
 on a main push so the deployment gate cannot race a separate workflow or use
 a successful result from a different commit. The public required check name
-stays `CI / validate`, so existing branch rules need no rename. GitHub documents
+is `validate` from the CI workflow. GitHub documents
 the caller context and permission restrictions under
 [reusable workflows](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations).
 
@@ -191,12 +191,25 @@ for group and ignore semantics.
 
 ### Infrastructure and security
 
-Pull requests build the web, long-running worker, and Lambda-worker images
-without publishing them, create SBOMs, scan the images, validate all four
-Terraform roots, and schema-check the Kubernetes manifests with a digest-pinned
-kubeconform image. Images must build without application secrets, run as a
-non-root user, and support ARM64. Terraform formatting and validation are
-secret-free; AWS plans and deployments use repository-scoped GitHub OIDC roles.
+Pull requests build and scan the web, long-running worker, Lambda worker, and
+discovery images without publishing them. The Platform workflow creates an SBOM
+for each image that passes its scan and rejects high or critical findings with
+available fixes. Infrastructure changes also trigger validation of all four
+Terraform roots and Kubernetes manifest checks with digest-pinned kubeconform.
+Images must build without application secrets, run as a non-root user, and
+support ARM64. Terraform formatting and validation use no secrets. AWS plans and
+deployments use repository-scoped GitHub OIDC roles.
+
+The Lambda worker's runtime base is pinned in `Dockerfile.worker-lambda`. For a
+base-image finding, inspect the current AWS Node.js tag, confirm the candidate
+digest contains AMD64 and ARM64 manifests, and rebuild and scan the worker image
+with the same severity and fix filters as Platform CI before updating the pin.
+If the Lambda base lags Amazon Linux security releases, update the pinned
+`AL2023_RELEASE` to a repository snapshot with the fixes. Build and scan the
+result before merging. AWS describes the release pin in its
+[Amazon Linux update guide](https://docs.aws.amazon.com/linux/al2023/ug/deterministic-upgrades.html).
+See [the security guide](SECURITY.md#github-security-automation) for how the
+Dependabot merge job uses the Platform results.
 
 Before making the repository public, run Gitleaks against the complete Git
 history and manually inspect historical filenames for environment files,

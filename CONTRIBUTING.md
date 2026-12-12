@@ -46,9 +46,9 @@ checkout can still contain old CRLF files: run `npm run format` once and review
 the diff to normalize them; fresh checkouts use LF automatically.
 
 CI checks formatting on Linux and Windows and reports independent validation
-failures together. The required `CI / validate` result aggregates both jobs;
-development deployment runs the same validation before publishing images or
-obtaining AWS credentials. See [the CI maintenance notes](docs/TESTING.md#ci-reliability)
+failures together. The required `validate` check from CI aggregates both jobs.
+The development image workflow runs the same validation before obtaining AWS
+credentials or publishing images. See [the CI maintenance notes](docs/TESTING.md#ci-reliability)
 for workflow checks and dependency-upgrade policy.
 
 Run `npm run check:contracts` for any change under `packages/contracts` — it
