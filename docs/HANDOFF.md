@@ -1224,6 +1224,24 @@ VALID`, 6/8 validated cleanly against real data — the other 2 hit genuine
   commands this PR established (LF checkout, Windows formatting/actionlint
   validation, Dependabot compiler-major exclusion).
 
+- **P2.1 Task 9 adds mandatory agent delivery rules (`p-2.1.9`).** The
+  maintainer requires issues for outstanding manual actions, a separate commit
+  and push per task, monitoring of the pushed commit's applicable Actions runs,
+  and actionable issues for failures. `AGENTS.md` now mandates
+  `docs/AGENT_DELIVERY.md`; `CLAUDE.md`, `CONTRIBUTING.md`, and P2.1 agree.
+  Commit subjects are exactly `p-<phase>.<milestone>.<task>`, with descriptions
+  in the body. Unplanned work without a roadmap home uses the reserved
+  `p-0.0.<issue-number>` maintenance namespace. Tracking and post-push evidence:
+  [issue #21](https://github.com/jessig1/vinylhound_new/issues/21) and its linked
+  delivery PR on `docs/agent-delivery-rules`. At document-authoring time the
+  push/Actions verification is pending; the agent must complete it before final
+  handoff and record the actual outcomes there. Local lint/typecheck and all
+  403 unit tests passed; changed-file formatting passed, and whole-repository
+  formatting passed with `--end-of-line auto` for this Windows checkout.
+  Existing manual issues are
+  reused, not recreated. This changes agent instructions only, not application
+  code or workflow automation; P4.2 Task 3 remains the next implementation task.
+
 - **Continuous-capture reliability research is complete; implementation was
   explicitly out of scope.** See
   `docs/CONTINUOUS_CAPTURE_IMPROVEMENT_PLAN.md` for the code review, primary-source
