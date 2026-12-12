@@ -1,22 +1,11 @@
 # Session handoff
 
-> **2026-10-01 D02 tooling:** private offline labeling, production detector/tracker
-> replay, trace alignment, and baseline scoring are implemented. See
-> `docs/CAPTURE_BASELINE_D02.md` and `npm run capture:d02`. Full checks (510 tests),
-> workspace builds, and a two-capture synthetic browser/CLI check pass. D02 remains
-> open: consented physical exports, verified labels, and the real corpus are pending.
+> **2026-12-12 dependency consolidation:** merged PR #44 with the newest
+> compatible Dependabot updates after local `npm run check` (480 tests) and
+> `npm run build`, plus green GitHub checks except the existing worker-Lambda
+> Trivy base-image vulnerability scan. Superseded Dependabot PRs and remote
+> branches were closed/deleted. `main` is clean at merge commit `628862a`.
 
-> **2026-10-01 capture review:** reviewed the new private `capture_test_d0.mp4`.
-> Blind Melon visibly triggers capture at about 2:19 with the inner artwork
-> selected; MF DOOM and other sleeves remain searching in sampled frames.
-> See `docs/CAPTURE_VIDEO_REVIEW_2026-10-01.md` for evidence and D02 recommendations.
-> D02 still needs raw recordings, verified labels, replay, and baseline scoring.
-
-> **2026-09-30 P5.1-D01:** local numeric decision diagnostics and bounded,
-> explicit raw detector-input export are implemented. See
-> `docs/CAPTURE_DIAGNOSTICS_D01.md` for operation and synthetic browser evidence.
-> D02's consented webcam corpus and verified labels are next; detector behavior
-> and public rollout gates remain unchanged.
 
 > **2026-09-28 P5.1 Task 1 implementation:** added candidate-based camera
 > capture with a bundled local worker, time-based tracking, best frozen frame
@@ -5117,42 +5106,15 @@ analysis-handler.ts`'s new timing lines end to end with a real (or synthetic)
 
 ## Session log
 
-- **2026-10-01 - Codex. Implemented D02 private baseline tooling.** Added bounded
-  D01 container/event validation, draft manifests, offline polygon annotation,
-  production detector/tracker replay with a recorded searching anchor and actual
-  delivery transitions, deterministic signatures, and per-presentation scoring.
-  Reports distinguish outer sleeves from inner artwork, missing proposals,
-  selection/veto/assessment losses, pending/ignored inputs, gaps, duplicates,
-  false captures, replacements, premature source frames, and success latency.
-  Private outputs refuse repository paths and existing destinations; duplicate
-  exports cannot inflate counts. Input/label/code hashes and revision/runtime
-  metadata support reproduction. Unverified/synthetic evidence cannot complete
-  the real baseline. Added `capture:d02`, typecheck/test inclusion, 16 focused
-  tests, and a browser-to-CLI check proving two generated captures, removal,
-  no held duplicate, frozen-frame alignment, and offline annotation. Updated
-  D02 report, testing/recording guides, README, roadmap progress, and handoff.
-  Verification: `npm run check` passed (52 files, 510 tests); `npm run build`
-  passed all workspaces; final Chromium 151.0.7922.34 synthetic/CLI check passed.
-  Corrected two existing Prettier failures in detector files without changing
-  behavior. Preserved earlier review changes, lockfile modifications, and the
-  pre-existing development `next-env.d.ts` content after the build. No real raw
-  exports were found in Downloads/Videos; physical corpus, maintainer labels,
-  accuracy evidence, and D02 completion remain pending. No provider calls or
-  public rollout changes were made.
-
-- **2026-10-01 - Codex. Reviewed the new D0 webcam screen recording.** Sampled
-  the 4m28.80s clip every five seconds and inspected the capture/removal interval
-  at one-second spacing, with representative full-resolution frames. Documented
-  Blind Melon's inner-artwork capture at about 2:19, rearming before MF DOOM,
-  wrong scene-wide outlines, and code-supported selection/proposal/guidance risks.
-  Added `docs/CAPTURE_VIDEO_REVIEW_2026-10-01.md` with concrete D02 corpus,
-  labeling, replay-state, and scoring recommendations. Private frames remain
-  outside git. No application behavior, formal recall, backend success, or D02
-  completion is claimed. Pre-existing `apps/web/next-env.d.ts` and lockfile
-  modifications were preserved. Verification: changed-document Prettier and
-  `git diff --check` passed. `npm run check` stopped at pre-existing formatting
-  failures in `cover-detector.ts` and `cover-detector.test.ts`; lint, typecheck,
-  and tests did not run. No application build was needed for this review.
+- **2026-12-12 - Codex.** Consolidated the newest compatible open Dependabot
+  updates (Next.js and `@next/env`, Zod, TypeScript tooling, Node types,
+  Vitest, node-pg-migrate, AWS presigner, and lockfile transitive updates) in
+  PR #44. Local `npm run check` passed with 50 files/480 tests and `npm run
+  build` passed. GitHub checks passed except the existing worker-Lambda Trivy
+  scan, which reports vulnerabilities in the bundled Lambda runtime/Go RIE
+  base image. Merged with admin authorization; closed superseded Dependabot
+  PRs and deleted their remote branches. Resume on the current Phase 5 capture
+  baseline work; no dependency-specific follow-up remains.
 
 - **2026-09-10 - Codex.** Implemented P3.2 Task 1's opt-in automatic
   live-camera framing in `capture-session.tsx`. The environment-facing camera
