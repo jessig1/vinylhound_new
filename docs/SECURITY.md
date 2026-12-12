@@ -82,8 +82,22 @@ Security settings. CodeQL/Gitleaks findings then appear in the Security tab;
 Dependabot advisories appear there independently of workflow runs. Configure
 the protected `main` branch to require `CI / validate`, `Security / CodeQL`,
 `Security / Secret scan`, and `Security / Dependency review` before merging.
-`dependabot.yml` checks npm dependencies weekly; review its pull requests with
-the same required checks.
+`dependabot.yml` checks npm dependencies weekly. The
+[`Merge verified Dependabot updates` workflow](../.github/workflows/dependabot-merge.yml)
+uses the existing PR checks and `main` branch protection to squash merge
+same-repository Dependabot PRs that only change npm manifests or the root
+lockfile. It requires CI validation and the discovery image scan to pass, with
+no failing or pending reported checks. GitHub deletes the source branch after
+the merge through the repository's **Automatically delete head branches** setting.
+
+The job runs after qualifying PR checks finish, hourly as a fallback, and on
+manual dispatch from `main`. A red worker-Lambda image scan blocks the merge
+until it passes. Draft PRs and updates with conflicts or an outdated base wait
+for review or a Dependabot rebase. The merge job works from GitHub metadata
+with its repository token. The separate PR workflows build and test the changes.
+GitHub suppresses push-triggered workflows for merges using this token. To
+publish development images for an automated merge, run **Build development
+images** from `main` through Actions.
 
 ## Public repository and supply chain
 
