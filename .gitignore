@@ -36,3 +36,4 @@ Thumbs.db
 # Test artifacts
 playwright-report/
 test-results/
+apps/env

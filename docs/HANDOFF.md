@@ -1,5 +1,11 @@
 # Session handoff
 
+> **2026-12-12 dependency consolidation:** merged PR #44 with the newest
+> compatible Dependabot updates after local `npm run check` (480 tests) and
+> `npm run build`, plus green GitHub checks except the existing worker-Lambda
+> Trivy base-image vulnerability scan. Superseded Dependabot PRs and remote
+> branches were closed/deleted. `main` is clean at merge commit `628862a`.
+
 > **2026-10-01 D02 tooling:** private offline labeling, production detector/tracker
 > replay, trace alignment, and baseline scoring are implemented. See
 > `docs/CAPTURE_BASELINE_D02.md` and `npm run capture:d02`. Full checks (510 tests),
@@ -5116,6 +5122,16 @@ analysis-handler.ts`'s new timing lines end to end with a real (or synthetic)
   pricing changes or a new model is adopted.
 
 ## Session log
+
+- **2026-12-12 - Codex.** Consolidated the newest compatible open Dependabot
+  updates (Next.js and `@next/env`, Zod, TypeScript tooling, Node types,
+  Vitest, node-pg-migrate, AWS presigner, and lockfile transitive updates) in
+  PR #44. Local `npm run check` passed with 50 files/480 tests and `npm run
+  build` passed. GitHub checks passed except the existing worker-Lambda Trivy
+  scan, which reports vulnerabilities in the bundled Lambda runtime/Go RIE
+  base image. Merged with admin authorization; closed superseded Dependabot
+  PRs and deleted their remote branches. Resume on the current Phase 5 capture
+  baseline work; no dependency-specific follow-up remains.
 
 - **2026-10-01 - Codex. Implemented D02 private baseline tooling.** Added bounded
   D01 container/event validation, draft manifests, offline polygon annotation,
