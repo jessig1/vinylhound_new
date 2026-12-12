@@ -1,6 +1,9 @@
 export * from "./database.ts";
 export * from "./account-repository.ts";
 export * from "./analysis-repository.ts";
+export * from "./confirmation-processing-repository.ts";
+export * from "./confirmation-receipt-repository.ts";
+export * from "./confirmation-reconciliation-repository.ts";
 export * from "./confirmation-repository.ts";
 export * from "./library-repository.ts";
 export * from "./operations-repository.ts";
@@ -10,3 +13,4 @@ export * from "./playlist-repository.ts";
 export * from "./release-resolution.ts";
 export * from "./scan-repository.ts";
 export * from "./schema.ts";
+export * from "./user-repository.ts";

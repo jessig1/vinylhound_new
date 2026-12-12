@@ -13,6 +13,8 @@ import {
   GetQuotaHeadroomResponseSchema,
   IMAGE_SNIFF_BYTE_LENGTH,
   type ImageMimeType,
+  type CropProvenance,
+  MAX_IMAGE_SIZE_BYTES,
   MAX_SCANS_PER_BATCH,
   parseResponse,
   type QuotaHeadroomReason,
@@ -20,10 +22,22 @@ import {
   SubmitScanResponseSchema,
 } from "@vinylhound/contracts";
 
+import { createUuid } from "../../browser/uuid";
 import { Icon } from "../ui";
+import {
+  CoverCamera,
+  encode,
+  freezeFrame,
+  type CameraPhoto,
+  type CameraFeedback,
+} from "./camera/cover-camera";
+import { captureGuidance } from "./camera/capture-guidance";
+import type { Corners } from "./camera/cover-detector";
 
 const UPLOAD_CONCURRENCY = 3;
 const CAPTURE_SESSION_STORAGE_KEY = "vinylhound.captureSession.v1";
+const MAX_PENDING_RECORDS = 20;
+const MAX_LOCAL_BYTES = 32 * 1024 * 1024;
 
 type ProcessingStage =
   "hashing" | "preparing" | "uploading" | "validating" | "submitting";
@@ -31,7 +45,19 @@ type ProcessingStage =
 type RecordStatus =
   "idle" | "needs-recapture" | "queued" | "processing" | "failed";
 
-type SelectedImage = { file: File; preview: string };
+type SelectedImage = {
+  file: File;
+  preview: string;
+  croppedPreview?: boolean;
+  previewBytes?: number;
+  crop?: {
+    bytes: Blob;
+    provenance: Omit<
+      CropProvenance,
+      "mimeType" | "sizeBytes" | "checksumSha256"
+    >;
+  };
+};
 
 type PreparedImage = SelectedImage & {
   mimeType: ImageMimeType;
@@ -73,6 +99,7 @@ type PersistedSession = {
   // `batchId` is retained only to restore drafts written before rollover.
   batchId?: string | null;
   batchIds?: string[];
+  submittedCount?: number;
   records: PersistedRecord[];
 };
 
@@ -86,15 +113,9 @@ type QuotaState =
     };
 
 type LiveCameraState =
-  "off" | "armed" | "captured" | "disarmed" | "rearmed" | "paused";
+  "off" | "searching" | "qualifying" | "capturing" | "waiting" | "paused";
 
-type CameraPauseReason = "quota" | "background" | "access_lost";
-
-const LIVE_CAPTURE_SAMPLE_MS = 250;
-const LIVE_CAPTURE_STABLE_SAMPLES = 4;
-const LIVE_CAPTURE_CHANGE_SAMPLES = 2;
-const LIVE_CAPTURE_STABLE_DELTA = 7;
-const LIVE_CAPTURE_CHANGE_DELTA = 18;
+type CameraPauseReason = "quota" | "background" | "access_lost" | "capacity";
 
 /**
  * A capture session's selected files are a client-side draft: the browser
@@ -105,25 +126,28 @@ const LIVE_CAPTURE_CHANGE_DELTA = 18;
  * on the server either, so it comes back as "needs recapture" rather than
  * silently retrying with nothing to send.
  */
-export function CaptureSession() {
+export function CaptureSession({
+  candidateCaptureEnabled = false,
+}: {
+  candidateCaptureEnabled?: boolean;
+}) {
   const router = useRouter();
   const recordsRef = useRef<SessionRecord[]>([]);
-  const batchKeyRef = useRef(`capture-session-${crypto.randomUUID()}`);
+  const batchKeyRef = useRef(`capture-session-${createUuid()}`);
   const queueRef = useRef<Array<{ clientId: string; batchId: string }>>([]);
   const activeCountRef = useRef(0);
   const abortControllers = useRef<Record<string, AbortController>>({});
   const cameraVideoRef = useRef<HTMLVideoElement>(null);
-  const cameraCanvasRef = useRef<HTMLCanvasElement>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
-  const cameraTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const coverCameraRef = useRef<CoverCamera | null>(null);
+  const manualEncodingRef = useRef(false);
+  const cameraSessionRef = useRef(false);
   const cameraRequestRef = useRef(0);
   const rolloverRef = useRef<Promise<string> | null>(null);
   const batchIdsRef = useRef<string[]>([]);
   const cameraStateRef = useRef<LiveCameraState>("off");
-  const priorCameraFrameRef = useRef<Uint8ClampedArray | null>(null);
-  const capturedCameraFrameRef = useRef<Uint8ClampedArray | null>(null);
-  const stableSamplesRef = useRef(0);
-  const changedSamplesRef = useRef(0);
+  const encodingReservationRef = useRef(0);
+  const sessionGenerationRef = useRef(0);
   const submittedCountRef = useRef(0);
   // Tracks how many records in this session have not yet been submitted.
   // React's setState updater form does not run synchronously here (these
@@ -145,9 +169,26 @@ export function CaptureSession() {
   const [globalError, setGlobalError] = useState<string | null>(null);
   const [quota, setQuota] = useState<QuotaState>({ status: "unknown" });
   const [cameraState, setCameraState] = useState<LiveCameraState>("off");
+  const [cameraSessionActive, setCameraSessionActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraCorners, setCameraCorners] = useState<Corners | null>(null);
+  const [cameraFeedback, setCameraFeedback] = useState<CameraFeedback | null>(
+    null,
+  );
+  const [cameraGuidance, setCameraGuidance] = useState(
+    "Show one front cover in the guide.",
+  );
+  const [cameraRatio, setCameraRatio] = useState(4 / 3);
   const [cameraPauseReason, setCameraPauseReason] =
     useState<CameraPauseReason | null>(null);
+  const showCameraGuidance =
+    cameraState === "searching" ||
+    cameraState === "qualifying" ||
+    (cameraState === "waiting" &&
+      cameraFeedback !== null &&
+      !["ready", "searching", "searching_help", "moving"].includes(
+        cameraFeedback.reason,
+      ));
 
   const refreshQuota = useRef(async () => {
     try {
@@ -209,17 +250,12 @@ export function CaptureSession() {
       document.removeEventListener("visibilitychange", pauseForBackgrounding);
   }, []);
 
-  useEffect(() => {
-    recordsRef.current = records;
-  }, [records]);
-
-  useEffect(() => {
-    submittedCountRef.current = submittedCount;
-  }, [submittedCount]);
-
   useEffect(
     () => () => {
+      sessionGenerationRef.current += 1;
       stopLiveCamera();
+      for (const controller of Object.values(abortControllers.current))
+        controller.abort();
       for (const record of recordsRef.current) {
         if (record.image) URL.revokeObjectURL(record.image.preview);
       }
@@ -229,9 +265,11 @@ export function CaptureSession() {
 
   useEffect(() => {
     const persisted = loadPersistedSession();
-    if (!persisted || persisted.records.length === 0) return;
+    if (!persisted) return;
     batchKeyRef.current = persisted.batchKey;
     pendingCountRef.current = persisted.records.length;
+    submittedCountRef.current = persisted.submittedCount ?? 0;
+    setSubmittedCount(submittedCountRef.current);
     const restoredBatchIds = persisted.batchIds?.length
       ? persisted.batchIds
       : persisted.batchId
@@ -240,25 +278,25 @@ export function CaptureSession() {
     batchIdsRef.current = restoredBatchIds;
     setBatchIds(restoredBatchIds);
     setBatchId(restoredBatchIds.at(-1) ?? null);
-    setRecords(
-      persisted.records.map((record) => ({
-        ...record,
-        batchId: record.batchId ?? restoredBatchIds.at(-1) ?? null,
-        image: null,
-        status: record.imageCompleted ? "idle" : "needs-recapture",
-        stage: null,
-        error: null,
-      })),
-    );
-    setRehydrated(true);
+    const restored = persisted.records.map((record) => ({
+      ...record,
+      batchId: record.batchId ?? restoredBatchIds.at(-1) ?? null,
+      image: null,
+      status: record.imageCompleted ? "idle" : "needs-recapture",
+      stage: null,
+      error: null,
+    })) satisfies SessionRecord[];
+    recordsRef.current = restored;
+    setRecords(restored);
+    setRehydrated(restored.length > 0);
   }, []);
 
-  useEffect(() => {
-    if (!batchIds.length) return;
+  function persistCurrentRecords() {
     persistSession({
       batchKey: batchKeyRef.current,
-      batchIds,
-      records: records.map(
+      batchIds: batchIdsRef.current,
+      submittedCount: submittedCountRef.current,
+      records: recordsRef.current.map(
         ({
           clientId,
           fileName,
@@ -284,15 +322,46 @@ export function CaptureSession() {
         }),
       ),
     });
-  }, [records, batchIds]);
+  }
+
+  function mutateRecords(
+    update: (current: SessionRecord[]) => SessionRecord[],
+  ) {
+    recordsRef.current = update(recordsRef.current);
+    setRecords(recordsRef.current);
+    persistCurrentRecords();
+  }
 
   function addIndependentRecords(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? []);
     event.target.value = "";
     if (!files.length || sessionRunning) return;
-    pendingCountRef.current += files.length;
-    setRecords((current) => [...current, ...files.map(createIdleRecord)]);
-    setGlobalError(null);
+    const accepted: File[] = [];
+    let bytes =
+      localFileBytes(recordsRef.current) + encodingReservationRef.current;
+    for (const file of files) {
+      if (
+        recordsRef.current.length +
+          accepted.length +
+          Number(encodingReservationRef.current > 0) >=
+        MAX_PENDING_RECORDS
+      )
+        break;
+      if (bytes + file.size > MAX_LOCAL_BYTES) continue;
+      accepted.push(file);
+      bytes += file.size;
+    }
+    pendingCountRef.current += accepted.length;
+    if (accepted.length)
+      mutateRecords((current) => [
+        ...current,
+        ...accepted.map(createIdleRecord),
+      ]);
+    setGlobalError(
+      accepted.length < files.length
+        ? `This device can hold ${MAX_PENDING_RECORDS} pending records or 32 MB of photos at once. Add the remaining photos after uploads finish.`
+        : null,
+    );
   }
 
   function setLiveCameraState(next: LiveCameraState) {
@@ -302,18 +371,15 @@ export function CaptureSession() {
 
   function stopLiveCamera() {
     cameraRequestRef.current += 1;
-    if (cameraTimerRef.current) {
-      clearInterval(cameraTimerRef.current);
-      cameraTimerRef.current = null;
-    }
+    encodingReservationRef.current = 0;
+    coverCameraRef.current?.stop();
+    coverCameraRef.current = null;
     for (const track of cameraStreamRef.current?.getTracks() ?? []) {
       track.stop();
     }
     cameraStreamRef.current = null;
-    priorCameraFrameRef.current = null;
-    capturedCameraFrameRef.current = null;
-    stableSamplesRef.current = 0;
-    changedSamplesRef.current = 0;
+    setCameraCorners(null);
+    setCameraFeedback(null);
     setCameraPauseReason(null);
     setLiveCameraState("off");
   }
@@ -326,8 +392,8 @@ export function CaptureSession() {
 
   async function startLiveCamera() {
     if (
-      sessionRunning ||
-      (cameraStateRef.current !== "off" && cameraStateRef.current !== "paused")
+      cameraStateRef.current !== "off" &&
+      cameraStateRef.current !== "paused"
     ) {
       return;
     }
@@ -335,9 +401,18 @@ export function CaptureSession() {
       pauseLiveCamera("quota");
       return;
     }
+    if (
+      recordsRef.current.length >= MAX_PENDING_RECORDS ||
+      localFileBytes(recordsRef.current) >= MAX_LOCAL_BYTES
+    ) {
+      pauseLiveCamera("capacity");
+      return;
+    }
     if (!navigator.mediaDevices?.getUserMedia) {
       setCameraError(
-        "Live camera capture is not supported in this browser. You can still upload photos.",
+        window.isSecureContext
+          ? "Live camera capture is not supported in this browser. You can still upload photos."
+          : "Live camera capture needs HTTPS. On this computer, open http://localhost:3000/scan; from another device, use an HTTPS address.",
       );
       return;
     }
@@ -346,11 +421,15 @@ export function CaptureSession() {
     setCameraPauseReason(null);
     // Mount the viewfinder before permission resolves, so the stream can be
     // attached immediately after the user grants access.
-    setLiveCameraState("armed");
+    setLiveCameraState("searching");
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
-        video: { facingMode: { ideal: "environment" } },
+        video: {
+          facingMode: { ideal: "environment" },
+          width: { ideal: 1280 },
+          height: { ideal: 960 },
+        },
       });
       if (requestId !== cameraRequestRef.current) {
         for (const track of stream.getTracks()) track.stop();
@@ -380,10 +459,53 @@ export function CaptureSession() {
       video.srcObject = stream;
       await video.play();
       if (requestId !== cameraRequestRef.current) return;
-      cameraTimerRef.current = setInterval(
-        inspectLiveCameraFrame,
-        LIVE_CAPTURE_SAMPLE_MS,
+      cameraSessionRef.current = true;
+      setCameraSessionActive(true);
+      setCameraRatio(video.videoWidth / video.videoHeight || 4 / 3);
+      setCameraGuidance(
+        candidateCaptureEnabled && typeof Worker !== "undefined"
+          ? captureGuidance("searching")
+          : "Frame the cover, then choose Capture photo.",
       );
+      if (candidateCaptureEnabled && typeof Worker !== "undefined") {
+        try {
+          const camera = new CoverCamera(
+            video,
+            (feedback) => {
+              if (requestId !== cameraRequestRef.current) return;
+              if (video.videoWidth && video.videoHeight)
+                setCameraRatio(video.videoWidth / video.videoHeight);
+              setLiveCameraState(feedback.phase);
+              setCameraCorners(feedback.corners);
+              setCameraFeedback(feedback);
+              setCameraGuidance(captureGuidance(feedback.reason));
+            },
+            (photo) => {
+              if (requestId === cameraRequestRef.current)
+                acceptCameraPhoto(photo);
+            },
+            () => {
+              if (requestId !== cameraRequestRef.current) return;
+              coverCameraRef.current = null;
+              setCameraCorners(null);
+              setCameraFeedback(null);
+              setLiveCameraState("searching");
+              setCameraError(
+                "Automatic capture is unavailable. You can capture a photo manually or upload one.",
+              );
+            },
+            admitCameraPhoto,
+          );
+          coverCameraRef.current = camera;
+          camera.start();
+        } catch {
+          coverCameraRef.current?.stop();
+          coverCameraRef.current = null;
+          setCameraError(
+            "Automatic capture is unavailable. You can capture a photo manually or upload one.",
+          );
+        }
+      }
     } catch {
       if (requestId !== cameraRequestRef.current) return;
       stopLiveCamera();
@@ -393,87 +515,134 @@ export function CaptureSession() {
     }
   }
 
-  function inspectLiveCameraFrame() {
-    const video = cameraVideoRef.current;
-    const canvas = cameraCanvasRef.current;
+  function acceptCameraPhoto(photo: CameraPhoto) {
+    encodingReservationRef.current = 0;
     if (
-      !video ||
-      !canvas ||
-      video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ||
-      !video.videoWidth ||
-      !video.videoHeight
+      recordsRef.current.length >= MAX_PENDING_RECORDS ||
+      photo.file.size > MAX_IMAGE_SIZE_BYTES ||
+      localFileBytes(recordsRef.current) +
+        photo.file.size +
+        photo.preview.size >
+        MAX_LOCAL_BYTES
     ) {
+      pauseLiveCamera("capacity");
+      setCameraError(
+        "The captured photo exceeded the local size limit. Move the cover farther back or upload a smaller photo.",
+      );
       return;
     }
-    const context = canvas.getContext("2d", { willReadFrequently: true });
-    if (!context) return;
-    canvas.width = 96;
-    canvas.height = 96;
-    context.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const frame = context.getImageData(0, 0, canvas.width, canvas.height).data;
-    const state = cameraStateRef.current;
-
-    if (state === "disarmed") {
-      const capturedFrame = capturedCameraFrameRef.current;
-      if (
-        capturedFrame &&
-        cameraFrameDifference(frame, capturedFrame) >= LIVE_CAPTURE_CHANGE_DELTA
-      ) {
-        changedSamplesRef.current += 1;
-        if (changedSamplesRef.current >= LIVE_CAPTURE_CHANGE_SAMPLES) {
-          priorCameraFrameRef.current = frame;
-          stableSamplesRef.current = 0;
-          changedSamplesRef.current = 0;
-          setLiveCameraState("rearmed");
-          window.setTimeout(() => {
-            if (cameraStateRef.current === "rearmed")
-              setLiveCameraState("armed");
-          }, LIVE_CAPTURE_SAMPLE_MS);
-        }
-      } else {
-        changedSamplesRef.current = 0;
+    const record = createIdleRecord(photo.file);
+    if (record.image) URL.revokeObjectURL(record.image.preview);
+    record.image = {
+      file: photo.file,
+      preview: URL.createObjectURL(photo.preview),
+      croppedPreview: photo.cropped,
+      previewBytes: photo.preview.size,
+      ...(photo.crop
+        ? {
+            crop: {
+              bytes: photo.preview,
+              provenance: {
+                width: photo.crop.width,
+                height: photo.crop.height,
+                sourceWidth: photo.crop.sourceWidth,
+                sourceHeight: photo.crop.sourceHeight,
+                corners: photo.crop.corners,
+                transformVersion: "perspective-nearest-v1",
+                capturedAt: photo.crop.capturedAt,
+              },
+            },
+          }
+        : {}),
+    };
+    pendingCountRef.current += 1;
+    mutateRecords((current) => [...current, record]);
+    // Existing idempotent upload primitives handle accepted camera records;
+    // the camera stays open while analysis runs, without per-record submission.
+    void (async () => {
+      try {
+        const target = batchIdsRef.current.at(-1) ?? (await createNextBatch());
+        if (
+          recordsRef.current.some((item) => item.clientId === record.clientId)
+        )
+          enqueueRecords([record.clientId], target);
+      } catch (caught) {
+        setGlobalError(
+          caught instanceof Error
+            ? caught.message
+            : "The photo was captured but couldn't be queued. Resume the session to retry.",
+        );
       }
-      return;
+    })();
+  }
+
+  function admitCameraPhoto(bytes: number) {
+    const localBytes = localFileBytes(recordsRef.current);
+    if (
+      recordsRef.current.length >= MAX_PENDING_RECORDS ||
+      localBytes + encodingReservationRef.current + bytes > MAX_LOCAL_BYTES
+    ) {
+      pauseLiveCamera("capacity");
+      return false;
     }
-    if (state !== "armed") return;
+    encodingReservationRef.current += bytes;
+    return true;
+  }
 
-    const priorFrame = priorCameraFrameRef.current;
-    priorCameraFrameRef.current = frame;
-    if (!priorFrame) return;
-    if (cameraFrameDifference(frame, priorFrame) <= LIVE_CAPTURE_STABLE_DELTA) {
-      stableSamplesRef.current += 1;
-      if (stableSamplesRef.current >= LIVE_CAPTURE_STABLE_SAMPLES) {
-        stableSamplesRef.current = 0;
-        capturedCameraFrameRef.current = frame;
-        setLiveCameraState("captured");
-        void captureLiveCameraFrame();
-      }
-    } else {
-      stableSamplesRef.current = 0;
+  function finishScanning() {
+    cameraSessionRef.current = false;
+    setCameraSessionActive(false);
+    stopLiveCamera();
+    if (batchIdsRef.current.length && pendingCountRef.current === 0) {
+      router.push(`/scans/batch/${batchIdsRef.current.at(-1)}`);
     }
   }
 
   async function captureLiveCameraFrame() {
+    if (coverCameraRef.current) {
+      await coverCameraRef.current.manual();
+      return;
+    }
+    if (
+      manualEncodingRef.current ||
+      !isLiveCameraActive(cameraStateRef.current)
+    )
+      return;
     const video = cameraVideoRef.current;
-    const canvas = cameraCanvasRef.current;
-    if (!video || !canvas) return;
-    const context = canvas.getContext("2d");
-    if (!context) return;
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    context.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, "image/jpeg", 0.9),
-    );
-    if (!blob || cameraStateRef.current !== "captured") return;
-    const file = new File(
-      [blob],
-      `live-cover-${new Date().toISOString().replaceAll(":", "-")}.jpg`,
-      { type: "image/jpeg" },
-    );
-    pendingCountRef.current += 1;
-    setRecords((current) => [...current, createIdleRecord(file)]);
-    setLiveCameraState("disarmed");
+    if (!video) return;
+    const source = freezeFrame(video);
+    if (!source) return;
+    if (!admitCameraPhoto(source.width * source.height * 4)) {
+      source.width = source.height = 0;
+      return;
+    }
+    const generation = cameraRequestRef.current;
+    manualEncodingRef.current = true;
+    setLiveCameraState("capturing");
+    try {
+      const blob = await encode(source);
+      if (generation !== cameraRequestRef.current) return;
+      if (!blob) throw new Error("Camera encoding failed");
+      acceptCameraPhoto({
+        file: new File([blob], `live-cover-${Date.now()}.jpg`, {
+          type: "image/jpeg",
+        }),
+        preview: blob,
+        cropped: false,
+      });
+      setLiveCameraState("waiting");
+    } catch {
+      if (generation === cameraRequestRef.current) {
+        setCameraError(
+          "The photo couldn't be captured. Try again or upload a photo.",
+        );
+        setLiveCameraState("searching");
+      }
+    } finally {
+      source.width = source.height = 0;
+      encodingReservationRef.current = 0;
+      manualEncodingRef.current = false;
+    }
   }
 
   function attachRecapture(
@@ -487,7 +656,7 @@ export function CaptureSession() {
     const staleScanId = recordsRef.current.find(
       (record) => record.clientId === clientId,
     )?.scanId;
-    setRecords((current) =>
+    mutateRecords((current) =>
       current.map((record) =>
         record.clientId === clientId
           ? {
@@ -508,10 +677,10 @@ export function CaptureSession() {
               scanId: null,
               imageId: null,
               imageCompleted: false,
-              scanKey: `scan-${crypto.randomUUID()}`,
-              submitKey: `submit-${crypto.randomUUID()}`,
-              uploadKey: `upload-${crypto.randomUUID()}`,
-              completeKey: `complete-${crypto.randomUUID()}`,
+              scanKey: `scan-${createUuid()}`,
+              submitKey: `submit-${createUuid()}`,
+              uploadKey: `upload-${createUuid()}`,
+              completeKey: `complete-${createUuid()}`,
             }
           : record,
       ),
@@ -538,7 +707,7 @@ export function CaptureSession() {
     delete abortControllers.current[clientId];
     if (record.image) URL.revokeObjectURL(record.image.preview);
     pendingCountRef.current = Math.max(0, pendingCountRef.current - 1);
-    setRecords((current) =>
+    mutateRecords((current) =>
       current.filter((item) => item.clientId !== clientId),
     );
     setUploadProgress((current) => dropProgress(current, clientId));
@@ -555,31 +724,45 @@ export function CaptureSession() {
   }
 
   function retryRecord(clientId: string) {
-    setRecords((current) =>
+    if (quota.status === "blocked") return;
+    mutateRecords((current) =>
       current.map((record) =>
         record.clientId === clientId
           ? { ...record, status: "idle", error: null }
           : record,
       ),
     );
-    if (batchId) enqueueRecords([clientId], batchId);
+    const targetBatchId = batchIdsRef.current.at(-1);
+    if (targetBatchId) enqueueRecords([clientId], targetBatchId);
   }
 
   async function discardSession() {
+    sessionGenerationRef.current += 1;
+    cameraSessionRef.current = false;
+    setCameraSessionActive(false);
+    stopLiveCamera();
     const toCancel = recordsRef.current.filter((record) => record.scanId);
     for (const record of recordsRef.current) {
       if (record.image) URL.revokeObjectURL(record.image.preview);
     }
     queueRef.current = [];
+    for (const controller of Object.values(abortControllers.current)) {
+      controller.abort();
+    }
+    abortControllers.current = {};
     pendingCountRef.current = 0;
+    recordsRef.current = [];
     setRecords([]);
     setRehydrated(false);
     setUploadProgress({});
     persistSession(null);
-    batchKeyRef.current = `capture-session-${crypto.randomUUID()}`;
+    batchKeyRef.current = `capture-session-${createUuid()}`;
     setBatchId(null);
     batchIdsRef.current = [];
     setBatchIds([]);
+    rolloverRef.current = null;
+    setSubmittedCount(0);
+    submittedCountRef.current = 0;
     await Promise.allSettled(
       toCancel.map((record) =>
         requestJson(`/api/v1/scans/${record.scanId}/cancel`, {
@@ -603,6 +786,8 @@ export function CaptureSession() {
         .map((record) => record.clientId);
       enqueueRecords(idleIds, targetBatchId);
     } catch (caught) {
+      if (caught instanceof DOMException && caught.name === "AbortError")
+        return;
       setGlobalError(
         caught instanceof Error
           ? caught.message
@@ -613,6 +798,7 @@ export function CaptureSession() {
 
   async function createNextBatch() {
     if (rolloverRef.current) return rolloverRef.current;
+    const generation = sessionGenerationRef.current;
     const creation = (async () => {
       const batchIndex = batchIdsRef.current.length;
       const created = parseResponse(
@@ -628,25 +814,32 @@ export function CaptureSession() {
           body: JSON.stringify({}),
         }),
       );
+      if (generation !== sessionGenerationRef.current) {
+        throw new DOMException("Session discarded", "AbortError");
+      }
       batchIdsRef.current = [...batchIdsRef.current, created.batchId];
       setBatchIds(batchIdsRef.current);
       setBatchId(created.batchId);
+      persistCurrentRecords();
       return created.batchId;
     })();
     rolloverRef.current = creation;
     try {
       return await creation;
     } finally {
-      rolloverRef.current = null;
+      if (rolloverRef.current === creation) rolloverRef.current = null;
     }
   }
 
   function enqueueRecords(clientIds: string[], targetBatchId: string) {
     const eligible = clientIds.filter(
-      (id) => !queueRef.current.some((item) => item.clientId === id),
+      (id) =>
+        recordsRef.current.some((record) => record.clientId === id) &&
+        !queueRef.current.some((item) => item.clientId === id) &&
+        !abortControllers.current[id],
     );
     if (!eligible.length) return;
-    setRecords((current) =>
+    mutateRecords((current) =>
       current.map((record) =>
         eligible.includes(record.clientId)
           ? { ...record, status: "queued" }
@@ -680,22 +873,31 @@ export function CaptureSession() {
 
   async function processRecord(clientId: string, targetBatchId: string) {
     const controller = new AbortController();
+    const generation = sessionGenerationRef.current;
     abortControllers.current[clientId] = controller;
+    const current = () =>
+      !controller.signal.aborted &&
+      generation === sessionGenerationRef.current &&
+      recordsRef.current.some((item) => item.clientId === clientId);
+    const ensureCurrent = () => {
+      if (!current()) throw new DOMException("Record canceled", "AbortError");
+    };
     try {
       const record = recordsRef.current.find(
         (item) => item.clientId === clientId,
       );
       if (!record) return;
-      if (!record.image) {
-        throw new Error("This record needs a photo before it can be uploaded.");
-      }
 
       updateRecord(clientId, (item) => ({
         ...item,
         status: "processing",
         stage: "hashing",
       }));
-      const prepared = await prepareImage(record.image);
+      const prepared = record.image ? await prepareImage(record.image) : null;
+      if (!prepared && !(record.imageCompleted && record.scanId)) {
+        throw new Error("This record needs a photo before it can be uploaded.");
+      }
+      ensureCurrent();
 
       let scanId = record.scanId;
       if (!scanId) {
@@ -720,12 +922,21 @@ export function CaptureSession() {
             signal: controller.signal,
           }),
         );
+        if (!current()) {
+          void requestJson(`/api/v1/scans/${scan.scanId}/cancel`, {
+            method: "POST",
+            headers: { "idempotency-key": `cancel-${clientId}` },
+          }).catch(() => {});
+          return;
+        }
+        if (!prepared) throw new Error("This record needs a photo.");
         validateAgainstScanLimits(prepared, scan.limits);
         scanId = scan.scanId;
         updateRecord(clientId, (item) => ({ ...item, scanId }));
       }
 
       if (!record.imageCompleted) {
+        if (!prepared) throw new Error("This record needs a photo.");
         updateRecord(clientId, (item) => ({ ...item, stage: "preparing" }));
         const signedUpload = parseResponse(
           SignedUploadSchema,
@@ -741,21 +952,45 @@ export function CaptureSession() {
               mimeType: prepared.mimeType,
               sizeBytes: prepared.file.size,
               checksumSha256: prepared.checksumSha256,
+              ...(prepared.crop
+                ? {
+                    crop: {
+                      ...prepared.crop.provenance,
+                      mimeType: "image/jpeg",
+                      sizeBytes: prepared.crop.bytes.size,
+                      checksumSha256: await sha256(prepared.crop.bytes),
+                    },
+                  }
+                : {}),
             }),
             signal: controller.signal,
           }),
         );
+        ensureCurrent();
         updateRecord(clientId, (item) => ({ ...item, stage: "uploading" }));
         await uploadFile(
           signedUpload,
           prepared.file,
-          (progress) =>
-            setUploadProgress((current) => ({
-              ...current,
-              [clientId]: progress,
-            })),
+          (progress) => {
+            if (current())
+              setUploadProgress((value) => ({
+                ...value,
+                [clientId]: progress,
+              }));
+          },
           controller.signal,
         );
+        if (prepared.crop) {
+          if (!signedUpload.cropUpload)
+            throw new Error("The crop upload was not signed.");
+          await uploadFile(
+            signedUpload.cropUpload,
+            prepared.crop.bytes,
+            () => {},
+            controller.signal,
+          );
+        }
+        ensureCurrent();
         updateRecord(clientId, (item) => ({ ...item, stage: "validating" }));
         parseResponse(
           CompleteImageUploadResponseSchema,
@@ -768,6 +1003,7 @@ export function CaptureSession() {
             },
           ),
         );
+        ensureCurrent();
         updateRecord(clientId, (item) => ({
           ...item,
           imageId: signedUpload.imageId,
@@ -784,22 +1020,25 @@ export function CaptureSession() {
           signal: controller.signal,
         }),
       );
+      ensureCurrent();
 
       if (record.image) URL.revokeObjectURL(record.image.preview);
       pendingCountRef.current = Math.max(0, pendingCountRef.current - 1);
-      setRecords((current) =>
+      mutateRecords((current) =>
         current.filter((item) => item.clientId !== clientId),
       );
-      setSubmittedCount((count) => count + 1);
+      submittedCountRef.current += 1;
+      setSubmittedCount(submittedCountRef.current);
+      persistCurrentRecords();
       setUploadProgress((current) => dropProgress(current, clientId));
-      if (pendingCountRef.current === 0) {
+      if (pendingCountRef.current === 0 && !cameraSessionRef.current) {
         persistSession(null);
         router.push(
           `/scans/batch/${batchIdsRef.current.at(-1) ?? targetBatchId}`,
         );
       }
     } catch (caught) {
-      if (controller.signal.aborted) return;
+      if (!current()) return;
       let failure: unknown = caught;
       if (
         caught instanceof ApiRequestError &&
@@ -818,7 +1057,14 @@ export function CaptureSession() {
           // The server is authoritative: several concurrent records can all
           // discover a full batch, but they share one idempotent rollover.
           updateRecord(clientId, (item) => ({ ...item, batchId: null }));
-          enqueueRecords([clientId], await createNextBatch());
+          const nextBatch =
+            batchIdsRef.current.at(-1) !== targetBatchId
+              ? batchIdsRef.current.at(-1)!
+              : await createNextBatch();
+          if (current()) {
+            delete abortControllers.current[clientId];
+            enqueueRecords([clientId], nextBatch);
+          }
           return;
         } catch (rolloverError) {
           failure = rolloverError;
@@ -834,7 +1080,8 @@ export function CaptureSession() {
             : "This record could not be uploaded.",
       }));
     } finally {
-      delete abortControllers.current[clientId];
+      if (abortControllers.current[clientId] === controller)
+        delete abortControllers.current[clientId];
     }
   }
 
@@ -842,7 +1089,7 @@ export function CaptureSession() {
     clientId: string,
     updater: (record: SessionRecord) => SessionRecord,
   ) {
-    setRecords((current) =>
+    mutateRecords((current) =>
       current.map((record) =>
         record.clientId === clientId ? updater(record) : record,
       ),
@@ -899,8 +1146,10 @@ export function CaptureSession() {
         <p className="capture-session__review-link" role="status">
           {submittedCount} {submittedCount === 1 ? "record" : "records"}{" "}
           submitted so far.{" "}
-          <Link href={`/scans/batch/${batchId}`}>Review them now</Link> — the
-          rest will keep going here.
+          <Link href={`/scans/batch/${batchId}`}>Review them now</Link>.
+          {records.length > 0
+            ? " Leaving this page stops pending uploads; unfinished photos will need reattaching when you return."
+            : ""}
           {batchIds.length > 1 ? (
             <>
               {" "}
@@ -949,7 +1198,7 @@ export function CaptureSession() {
           {!isLiveCameraActive(cameraState) ? (
             <button
               className="secondary-button"
-              disabled={sessionRunning || quota.status === "blocked"}
+              disabled={quota.status === "blocked"}
               onClick={() => void startLiveCamera()}
               type="button"
             >
@@ -967,24 +1216,104 @@ export function CaptureSession() {
               Stop live camera
             </button>
           )}
+          {cameraSessionActive ? (
+            <button
+              className="secondary-button"
+              onClick={finishScanning}
+              type="button"
+            >
+              Finish scanning
+            </button>
+          ) : null}
         </div>
 
         {isLiveCameraActive(cameraState) ? (
           <section className="live-camera" aria-label="Live camera capture">
-            <div className="live-camera__viewfinder">
+            <div
+              className="live-camera__viewfinder"
+              style={{ aspectRatio: cameraRatio }}
+            >
               <video autoPlay muted playsInline ref={cameraVideoRef} />
+              {cameraCorners ? (
+                <svg
+                  className="live-camera__outline"
+                  data-ready={
+                    cameraState === "capturing" ||
+                    (cameraFeedback?.checks?.boundary &&
+                      cameraFeedback.checks.framing &&
+                      cameraFeedback.checks.detail)
+                      ? "true"
+                      : "false"
+                  }
+                  viewBox="0 0 100 100"
+                  preserveAspectRatio="none"
+                  aria-hidden="true"
+                >
+                  <polygon
+                    points={cameraCorners
+                      .map((point) => `${point.x * 100},${point.y * 100}`)
+                      .join(" ")}
+                  />
+                </svg>
+              ) : null}
               <span
                 className={`live-camera__state live-camera__state--${cameraState}`}
               >
                 {liveCameraStateLabel(cameraState)}
               </span>
             </div>
-            <p aria-live="polite">{liveCameraStateMessage(cameraState)}</p>
-            <canvas
-              aria-hidden="true"
-              className="live-camera__canvas"
-              ref={cameraCanvasRef}
-            />
+            <p
+              className="live-camera__guidance"
+              aria-live="polite"
+              aria-atomic="true"
+            >
+              {showCameraGuidance
+                ? cameraGuidance
+                : liveCameraStateMessage(cameraState)}
+            </p>
+            {cameraFeedback && showCameraGuidance ? (
+              <div className="live-camera__checks">
+                <ul aria-label="Automatic capture checks">
+                  {(
+                    [
+                      ["Cover edges", cameraFeedback.checks?.boundary],
+                      ["Framing", cameraFeedback.checks?.framing],
+                      ["Image detail", cameraFeedback.checks?.detail],
+                    ] as const
+                  ).map(([label, ready]) => (
+                    <li key={label} data-ready={ready ? "true" : "false"}>
+                      <span aria-hidden="true">{ready ? "✓" : "○"}</span>{" "}
+                      {label}: {ready ? "ready" : "checking"}
+                    </li>
+                  ))}
+                </ul>
+                <label>
+                  Hold steady
+                  <progress
+                    aria-label="Steady hold progress"
+                    max={1}
+                    value={cameraFeedback.progress ?? 0}
+                  />
+                </label>
+              </div>
+            ) : null}
+            <p>
+              Automatic capture uploads your original photo and its cover crop;
+              the crop is used for analysis. Manual photos use the full image.
+              You review the results before saving a record.
+            </p>
+            <div className="button-row">
+              <button
+                className="secondary-button"
+                disabled={cameraState === "capturing"}
+                onClick={() => void captureLiveCameraFrame()}
+                type="button"
+              >
+                {cameraState === "waiting"
+                  ? "Scan another copy"
+                  : "Capture photo"}
+              </button>
+            </div>
           </section>
         ) : null}
 
@@ -1028,6 +1357,7 @@ export function CaptureSession() {
                   progress={uploadProgress[record.clientId]}
                   record={record}
                   recordIndex={recordIndex}
+                  retryDisabled={quota.status === "blocked"}
                 />
               ))}
             </div>
@@ -1082,6 +1412,7 @@ function RecordCard({
   progress,
   onRemove,
   onRetry,
+  retryDisabled,
   onAttach,
 }: {
   record: SessionRecord;
@@ -1089,6 +1420,7 @@ function RecordCard({
   progress: number | undefined;
   onRemove: () => void;
   onRetry: () => void;
+  retryDisabled: boolean;
   onAttach: (event: ChangeEvent<HTMLInputElement>) => void;
 }) {
   const removable =
@@ -1129,6 +1461,12 @@ function RecordCard({
               src={record.image.preview}
             />
             <div className="view-card__body">
+              {record.image.croppedPreview ? (
+                <small>
+                  Cover crop preview. This crop is used for analysis; your full
+                  photo is kept privately.
+                </small>
+              ) : null}
               <small title={record.fileName}>{record.fileName}</small>
               {progress !== undefined ? (
                 <div
@@ -1155,7 +1493,12 @@ function RecordCard({
 
       <div className="button-row">
         {record.status === "failed" ? (
-          <button className="text-button" onClick={onRetry} type="button">
+          <button
+            className="text-button"
+            disabled={retryDisabled}
+            onClick={onRetry}
+            type="button"
+          >
             Retry
           </button>
         ) : null}
@@ -1185,16 +1528,24 @@ function dropProgress(
   );
 }
 
+function localFileBytes(records: SessionRecord[]) {
+  return records.reduce(
+    (sum, record) =>
+      sum + (record.image?.file.size ?? 0) + (record.image?.previewBytes ?? 0),
+    0,
+  );
+}
+
 function liveCameraStateLabel(state: LiveCameraState) {
   switch (state) {
-    case "armed":
-      return "Armed";
-    case "captured":
+    case "searching":
+      return "Looking for a cover";
+    case "qualifying":
+      return "Hold steady";
+    case "capturing":
       return "Captured";
-    case "disarmed":
+    case "waiting":
       return "Waiting for a new cover";
-    case "rearmed":
-      return "Rearmed";
     case "off":
       return "Off";
     case "paused":
@@ -1204,14 +1555,14 @@ function liveCameraStateLabel(state: LiveCameraState) {
 
 function liveCameraStateMessage(state: LiveCameraState) {
   switch (state) {
-    case "armed":
-      return "Hold a front cover steady in the frame. It will be added once, then the camera waits for a change.";
-    case "captured":
-      return "Cover captured. Keep moving to the next cover before another capture.";
-    case "disarmed":
-      return "This cover is already captured. Move it out of frame or show a different cover to rearm.";
-    case "rearmed":
-      return "New framing detected. Ready for the next cover.";
+    case "searching":
+      return "Show one front cover in the guide.";
+    case "qualifying":
+      return "Hold the cover steady while we select a clear photo.";
+    case "capturing":
+      return "Saving your photo.";
+    case "waiting":
+      return "Photo captured. Remove it, show a different cover, or scan another copy.";
     case "off":
       return "";
     case "paused":
@@ -1227,6 +1578,8 @@ function liveCameraPauseMessage(reason: CameraPauseReason) {
       return "Live capture paused when this page went to the background.";
     case "access_lost":
       return "Live camera access ended.";
+    case "capacity":
+      return "Live capture paused to keep this device responsive. Upload or remove waiting photos, then resume.";
   }
 }
 
@@ -1234,32 +1587,15 @@ function isLiveCameraActive(state: LiveCameraState) {
   return state !== "off" && state !== "paused";
 }
 
-function cameraFrameDifference(
-  first: Uint8ClampedArray,
-  second: Uint8ClampedArray,
-) {
-  const stride = 16;
-  let total = 0;
-  let samples = 0;
-  for (let index = 0; index < first.length; index += stride) {
-    total +=
-      Math.abs(first[index] - second[index]) +
-      Math.abs(first[index + 1] - second[index + 1]) +
-      Math.abs(first[index + 2] - second[index + 2]);
-    samples += 3;
-  }
-  return total / samples;
-}
-
 function createIdleRecord(file: File): SessionRecord {
   return {
-    clientId: crypto.randomUUID(),
+    clientId: createUuid(),
     fileName: file.name || "Record photo",
     image: { file, preview: URL.createObjectURL(file) },
-    scanKey: `scan-${crypto.randomUUID()}`,
-    submitKey: `submit-${crypto.randomUUID()}`,
-    uploadKey: `upload-${crypto.randomUUID()}`,
-    completeKey: `complete-${crypto.randomUUID()}`,
+    scanKey: `scan-${createUuid()}`,
+    submitKey: `submit-${createUuid()}`,
+    uploadKey: `upload-${createUuid()}`,
+    completeKey: `complete-${createUuid()}`,
     batchId: null,
     scanId: null,
     imageId: null,
@@ -1348,7 +1684,12 @@ function validateAgainstScanLimits(
   }
 }
 
-async function sha256(file: File) {
+async function sha256(file: Blob) {
+  if (!crypto.subtle?.digest) {
+    throw new Error(
+      "Photo uploads need HTTPS or a browser with image hashing support. On this computer, open http://localhost:3000/scan; from another device, use an HTTPS address.",
+    );
+  }
   const digest = await crypto.subtle.digest(
     "SHA-256",
     await file.arrayBuffer(),
@@ -1385,11 +1726,11 @@ async function requestJson(url: string, init: RequestInit) {
 function quotaBlockedMessage(reason: QuotaHeadroomReason | null) {
   switch (reason) {
     case "active_scan_limit":
-      return "You already have the maximum number of scans in progress. New records will wait until one finishes.";
+      return "You already have the maximum number of scans in progress. Retry after one finishes.";
     case "daily_analysis_limit":
-      return "You've reached today's scan limit. Capture will resume after it resets.";
+      return "You've reached today's scan limit. Retry after it resets.";
     case "monthly_spend_limit":
-      return "This would exceed your monthly analysis budget. Capture will resume after the budget period resets.";
+      return "This would exceed your monthly analysis budget. Retry after the budget period resets.";
     default:
       return "Capacity is limited right now. Please try again shortly.";
   }
@@ -1401,7 +1742,7 @@ function uploadFile(
     url: string;
     requiredHeaders: Record<string, string>;
   },
-  file: File,
+  file: Blob,
   onProgress: (progress: number) => void,
   signal: AbortSignal,
 ) {
@@ -1471,6 +1812,9 @@ function isPersistedSession(value: unknown): value is PersistedSession {
     (session.batchIds === undefined ||
       (Array.isArray(session.batchIds) &&
         session.batchIds.every((id) => typeof id === "string"))) &&
+    (session.submittedCount === undefined ||
+      (Number.isSafeInteger(session.submittedCount) &&
+        session.submittedCount >= 0)) &&
     Array.isArray(session.records) &&
     session.records.every(isPersistedRecord)
   );

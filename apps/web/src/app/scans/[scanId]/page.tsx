@@ -19,6 +19,7 @@ import {
   type ScanCandidateResult,
 } from "@vinylhound/contracts";
 
+import { createUuid } from "../../../browser/uuid";
 import { Icon } from "../../ui";
 
 type Draft = {
@@ -63,10 +64,15 @@ const emptyDraft: Draft = {
   acquiredAt: "",
 };
 
+// P4.2 Task 4: how long a confirmation may sit `pending` before the UI
+// offers a manual retry. A UX choice, not a formal SLA -- Task 5 owns
+// setting the pipeline's actual confirmation-to-library latency target.
+const CONFIRMATION_STALE_AFTER_MS = 20_000;
+
 export default function ScanResultPage() {
   const { scanId } = useParams<{ scanId: string }>();
   const startManually = useSearchParams().get("manual") === "1";
-  const confirmationKey = useRef(`confirm-${crypto.randomUUID()}`);
+  const confirmationKey = useRef(`confirm-${createUuid()}`);
   const draftInitialized = useRef(false);
   const artistInput = useRef<HTMLInputElement>(null);
   const successHeading = useRef<HTMLHeadingElement>(null);
@@ -89,11 +95,17 @@ export default function ScanResultPage() {
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [catalogSearched, setCatalogSearched] = useState(false);
   const [pollVersion, setPollVersion] = useState(0);
-  const confirmedAt = scan?.confirmation?.confirmedAt;
+  // P4.2 Task 3: a pending confirmation also has confirmedAt set (the
+  // moment the user submitted it), so success-focus must wait for the
+  // completion projection, not just a confirmation existing.
+  const completedAt =
+    scan?.confirmation?.status === "completed"
+      ? scan.confirmation.confirmedAt
+      : undefined;
 
   useEffect(() => {
-    if (confirmedAt) successHeading.current?.focus();
-  }, [confirmedAt]);
+    if (completedAt) successHeading.current?.focus();
+  }, [completedAt]);
 
   useEffect(() => {
     let cancelled = false;
@@ -132,7 +144,13 @@ export default function ScanResultPage() {
           setSelectedCandidateId(startManually ? null : (first?.id ?? null));
           draftInitialized.current = true;
         }
-        if (nextScan.status === "queued" || nextScan.status === "processing") {
+        if (
+          nextScan.status === "queued" ||
+          nextScan.status === "processing" ||
+          // P4.2 Task 3: keep polling until the completion projection lands
+          // -- the UI must never report a completed save before it arrives.
+          nextScan.confirmation?.status === "pending"
+        ) {
           timer = setTimeout(poll, 2_000);
         }
       } catch (caught) {
@@ -300,9 +318,15 @@ export default function ScanResultPage() {
           selectedCandidateId: saved.selectedCandidateId,
           release: saved.release,
           libraryItem: saved.libraryItem,
+          status: saved.status,
           confirmedAt: saved.confirmedAt,
+          completedAt: saved.completedAt,
         },
       });
+      // P4.2 Task 3: the response no longer carries the finished library
+      // reference synchronously -- restart the poll loop (already used by
+      // `retry()`) so it keeps checking until the projection completes.
+      setPollVersion((current) => current + 1);
     } catch (caught) {
       setSubmitError(
         caught instanceof Error
@@ -321,7 +345,7 @@ export default function ScanResultPage() {
     try {
       const response = await fetch(`/api/v1/scans/${scan.scanId}/retry`, {
         method: "POST",
-        headers: { "idempotency-key": `retry-${crypto.randomUUID()}` },
+        headers: { "idempotency-key": `retry-${createUuid()}` },
       });
       const body = (await response.json()) as {
         error?: { message?: string };
@@ -353,7 +377,7 @@ export default function ScanResultPage() {
     try {
       const response = await fetch(`/api/v1/scans/${scan.scanId}/cancel`, {
         method: "POST",
-        headers: { "idempotency-key": `cancel-${crypto.randomUUID()}` },
+        headers: { "idempotency-key": `cancel-${createUuid()}` },
       });
       const body = (await response.json()) as {
         error?: { message?: string };
@@ -376,6 +400,57 @@ export default function ScanResultPage() {
     }
   }
 
+  // P4.2 Task 4 (ADR-0028 amendment): a confirmation stuck `pending` past a
+  // UX threshold gets a manual retry, safe to click any number of times --
+  // `reconcileScanConfirmation` (the endpoint this calls) is fully
+  // idempotent, so retrying while the background pipeline is still quietly
+  // working never duplicates anything.
+  async function retryConfirmation() {
+    if (!scan || actionPending) return;
+    setActionError(null);
+    setActionPending(true);
+    try {
+      const response = await fetch(
+        `/api/v1/scans/${scan.scanId}/confirm/retry`,
+        {
+          method: "POST",
+          headers: {
+            "idempotency-key": `confirm-retry-${createUuid()}`,
+          },
+        },
+      );
+      const body = (await response.json()) as {
+        error?: { message?: string };
+      };
+      if (!response.ok) {
+        throw new Error(
+          body.error?.message ?? "The confirmation could not be retried.",
+        );
+      }
+      const saved = parseResponse(ConfirmScanResponseSchema, body);
+      setScan({
+        ...scan,
+        confirmation: {
+          selectedCandidateId: saved.selectedCandidateId,
+          release: saved.release,
+          libraryItem: saved.libraryItem,
+          status: saved.status,
+          confirmedAt: saved.confirmedAt,
+          completedAt: saved.completedAt,
+        },
+      });
+      setPollVersion((current) => current + 1);
+    } catch (caught) {
+      setActionError(
+        caught instanceof Error
+          ? caught.message
+          : "The confirmation could not be retried.",
+      );
+    } finally {
+      setActionPending(false);
+    }
+  }
+
   if (!scan && !loadingError) return <LoadingState title="Loading scan…" />;
   if (!scan && loadingError) {
     return (
@@ -388,8 +463,50 @@ export default function ScanResultPage() {
   }
   if (!scan) return null;
 
-  if (scan.confirmation) {
+  if (scan.confirmation?.status === "pending") {
+    // P4.2 Task 4 (ADR-0028 amendment): the reviewed confirmation was
+    // recorded, but the async pipeline hasn't projected a completed library
+    // reference yet -- the poll loop above keeps checking, re-rendering
+    // (and so re-evaluating staleness) every 2 seconds while pending. Past
+    // a UX threshold (not a formal latency target -- Task 5 owns that),
+    // offer a manual retry: `reconcileScanConfirmation` is idempotent, so
+    // clicking it while the pipeline is still quietly working is harmless.
+    const pendingForMs =
+      Date.now() - new Date(scan.confirmation.confirmedAt).getTime();
+    const isStale = pendingForMs > CONFIRMATION_STALE_AFTER_MS;
+    return (
+      <LoadingState
+        kicker="Saving your confirmation"
+        title={
+          isStale
+            ? "This is taking longer than usual."
+            : "Saving your confirmation…"
+        }
+        message={
+          isStale
+            ? "You can wait, or retry now -- it's safe to retry even if the save is still finishing on its own."
+            : "This finishes in the background. You can leave this page and return from the same link."
+        }
+        error={actionError ?? loadingError}
+        secondaryAction={
+          isStale
+            ? {
+                label: actionPending ? "Retrying…" : "Retry now",
+                onClick: retryConfirmation,
+                disabled: actionPending,
+              }
+            : undefined
+        }
+        batchId={scan.batchId}
+      />
+    );
+  }
+
+  if (scan.confirmation?.status === "completed") {
     const confirmation = scan.confirmation;
+    if (!confirmation.release || !confirmation.libraryItem) {
+      throw new Error("A completed confirmation is missing its release.");
+    }
     return (
       <main className="content-page scan-result-page">
         <section className="result-success-card">
@@ -966,12 +1083,14 @@ type SecondaryAction = {
 };
 
 function LoadingState({
+  kicker = "Scan in progress",
   title,
   message = "Fetching the latest status…",
   error,
   secondaryAction,
   batchId,
 }: {
+  kicker?: string;
   title: string;
   message?: string;
   error?: string | null;
@@ -982,7 +1101,7 @@ function LoadingState({
     <main className="content-page scan-result-page">
       <section className="scan-state-card" aria-live="polite">
         <span className="scan-spinner" />
-        <p className="section-kicker">Scan in progress</p>
+        <p className="section-kicker">{kicker}</p>
         <h1>{title}</h1>
         <p>{message}</p>
         {error ? (

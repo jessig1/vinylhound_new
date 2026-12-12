@@ -4,9 +4,11 @@
 [![Security](https://github.com/jessig1/vinylhound_new/actions/workflows/security.yml/badge.svg)](https://github.com/jessig1/vinylhound_new/actions/workflows/security.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-> **Project status:** Phase 1 MVP complete. Phase 2 adds a public contribution
-> workflow and just-in-time AWS deployment. The demonstration environment may
-> be offline outside scheduled portfolio demos.
+> **Project status:** Phase 4 service extraction is complete. Phase 5 plans
+> reliable hands-free capture, a private AI baseline, and measured
+> collection-aware discovery. Phase 2's remaining manual gates and P3.4's
+> open task remain separately tracked. The demonstration environment may be
+> offline outside scheduled portfolio demos.
 
 VinylHound is a mobile-first application for identifying vinyl albums from cover photos and organizing the results into a collection or wishlist. It supports camera capture, single-photo upload, and batch ingestion.
 
@@ -91,6 +93,35 @@ npm run dev
 
 On macOS or Linux, use `cp .env.example .env`. Open `http://localhost:3000`.
 
+The development server also allows hot reload from this computer's exact local
+IPv4 addresses, including LAN and WSL adapters. Restart `npm run dev` after an
+adapter's address changes so the development origin list is refreshed.
+
+For live camera capture and photo uploads, use `http://localhost:3000/scan`
+on this computer or HTTPS from another device. Plain HTTP on a LAN/WSL IP
+does not provide the browser camera and image hashing APIs.
+
+P5.1's experimental automatic cover capture is off by default. To try it
+locally, set `CAPTURE_CANDIDATE_MODE_ENABLED=true` in the root `.env` and
+restart the web server. Changing `.env.example` does not change a running
+server. With the flag off, the viewfinder asks you to use **Capture photo**.
+See [the capture test guide](docs/TESTING.md#experimental-cover-capture-p51-task-1)
+for the current detector limitations.
+
+`npm run dev` serves HTTP. Browsers treat `http://localhost` as a secure
+context, so camera capture and image hashing work there without HTTPS.
+To serve `https://localhost:3000/scan`, stop the HTTP dev server first and run:
+
+```bash
+npm run dev:https
+```
+
+Next.js generates a local development certificate on the first run and may
+prompt to trust its certificate authority. On Windows, the command selects
+the system trust store so a protected Java installation cannot force Next.js
+to fall back to HTTP. Certificates are ignored by git. Confirm that Next.js
+prints an HTTPS URL before opening it. See the [Next.js HTTPS instructions](https://nextjs.org/docs/app/api-reference/cli/next#using-https-during-development).
+
 The web shell does not require an OpenAI key. Before wiring or running image analysis, create an OpenAI API project/key and set `OPENAI_API_KEY` only in the server/worker environment. The consumer ChatGPT product is not called directly; VinylHound uses the OpenAI API.
 
 Run `npm run dev:worker` in a second terminal to publish committed outbox rows to
@@ -141,6 +172,7 @@ architecture changes before implementation.
 - [Private model evaluation runner](docs/EVALUATION.md)
 - [Catalog source evaluation](docs/CATALOG_EVALUATION.md)
 - [Delivery roadmap](docs/ROADMAP.md)
+- [Phase 5 plan](docs/roadmap/phase-5-capture-ai-discovery.md)
 - [Architecture decisions](docs/decisions/README.md)
 - [Contributing guide](CONTRIBUTING.md)
 - [Security reporting](SECURITY.md)

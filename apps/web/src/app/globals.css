@@ -1717,7 +1717,52 @@ a.album-card:focus-visible {
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
+}
+.live-camera__outline {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.live-camera__outline polygon {
+  fill: none;
+  stroke: #9ee5b8;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.live-camera__outline[data-ready="false"] polygon {
+  stroke: #ffd38a;
+  stroke-dasharray: 6 4;
+}
+.live-camera__guidance {
+  min-height: 2.6em;
+}
+.live-camera__checks {
+  margin: 12px 2px;
+  font-size: 0.78rem;
+}
+.live-camera__checks ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  padding: 0;
+  list-style: none;
+}
+.live-camera__checks li[data-ready="true"] {
+  color: #9ee5b8;
+}
+.live-camera__checks label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.live-camera__checks progress {
+  flex: 1;
+  min-width: 0;
+  height: 8px;
+  accent-color: #9ee5b8;
 }
 .live-camera__state {
   position: absolute;
@@ -1730,11 +1775,11 @@ a.album-card:focus-visible {
   font-size: 0.73rem;
   font-weight: 700;
 }
-.live-camera__state--captured,
-.live-camera__state--rearmed {
+.live-camera__state--capturing,
+.live-camera__state--qualifying {
   background: #277354;
 }
-.live-camera__state--disarmed {
+.live-camera__state--waiting {
   background: #895017;
 }
 .live-camera > p {

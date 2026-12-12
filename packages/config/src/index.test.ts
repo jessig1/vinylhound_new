@@ -12,6 +12,10 @@ describe("ServerConfigSchema", () => {
     const config = ServerConfigSchema.parse({
       APP_URL: "http://localhost:3000",
       DATABASE_URL: "postgresql://vinylhound:password@localhost/vinylhound",
+      SCAN_DATABASE_URL:
+        "postgresql://vinylhound_scan_app:password@localhost/vinylhound",
+      CORE_DATABASE_URL:
+        "postgresql://vinylhound_core_app:password@localhost/vinylhound",
       REDIS_URL: "redis://localhost:6379",
       S3_REGION: "us-east-1",
       S3_BUCKET: "vinylhound",
@@ -30,6 +34,10 @@ describe("ServerConfigSchema", () => {
     const config = ServerConfigSchema.parse({
       APP_URL: "https://vinylhound.example",
       DATABASE_URL: "postgresql://vinylhound:password@db/vinylhound",
+      SCAN_DATABASE_URL:
+        "postgresql://vinylhound_scan_app:password@db/vinylhound",
+      CORE_DATABASE_URL:
+        "postgresql://vinylhound_core_app:password@db/vinylhound",
       DATABASE_SSL_MODE: "verify-full",
       DATABASE_SSL_CA_BASE64: Buffer.from("test-ca").toString("base64"),
       REDIS_URL: "rediss://cache:6379",
@@ -46,6 +54,10 @@ describe("ServerConfigSchema", () => {
     const partialCredentials = ServerConfigSchema.safeParse({
       APP_URL: "https://vinylhound.example",
       DATABASE_URL: "postgresql://vinylhound:password@db/vinylhound",
+      SCAN_DATABASE_URL:
+        "postgresql://vinylhound_scan_app:password@db/vinylhound",
+      CORE_DATABASE_URL:
+        "postgresql://vinylhound_core_app:password@db/vinylhound",
       REDIS_URL: "rediss://cache:6379",
       S3_REGION: "us-east-1",
       S3_BUCKET: "vinylhound",
@@ -55,6 +67,10 @@ describe("ServerConfigSchema", () => {
     const missingCa = ServerConfigSchema.safeParse({
       APP_URL: "https://vinylhound.example",
       DATABASE_URL: "postgresql://vinylhound:password@db/vinylhound",
+      SCAN_DATABASE_URL:
+        "postgresql://vinylhound_scan_app:password@db/vinylhound",
+      CORE_DATABASE_URL:
+        "postgresql://vinylhound_core_app:password@db/vinylhound",
       DATABASE_SSL_MODE: "verify-full",
       REDIS_URL: "rediss://cache:6379",
       S3_REGION: "us-east-1",
@@ -65,12 +81,38 @@ describe("ServerConfigSchema", () => {
     expect(partialCredentials.success).toBe(false);
     expect(missingCa.success).toBe(false);
   });
+
+  it("rejects identical scan/core database URLs in production, but not elsewhere (P4.2 Task 7)", () => {
+    const matching = {
+      APP_URL: "https://vinylhound.example",
+      DATABASE_URL: "postgresql://vinylhound:password@db/vinylhound",
+      SCAN_DATABASE_URL: "postgresql://vinylhound:password@db/vinylhound",
+      CORE_DATABASE_URL: "postgresql://vinylhound:password@db/vinylhound",
+      REDIS_URL: "rediss://cache:6379",
+      S3_REGION: "us-east-1",
+      S3_BUCKET: "vinylhound",
+      OPENAI_API_KEY: "test-key",
+    };
+
+    expect(
+      ServerConfigSchema.safeParse({ ...matching, NODE_ENV: "production" })
+        .success,
+    ).toBe(false);
+    expect(
+      ServerConfigSchema.safeParse({ ...matching, NODE_ENV: "development" })
+        .success,
+    ).toBe(true);
+  });
 });
 
 describe("DevelopmentWebConfigSchema", () => {
   const baseEnv = {
     APP_URL: "http://localhost:3000",
     DATABASE_URL: "postgresql://vinylhound:password@localhost/vinylhound",
+    SCAN_DATABASE_URL:
+      "postgresql://vinylhound_scan_app:password@localhost/vinylhound",
+    CORE_DATABASE_URL:
+      "postgresql://vinylhound_core_app:password@localhost/vinylhound",
     REDIS_URL: "redis://localhost:6379",
     S3_REGION: "us-east-1",
     S3_BUCKET: "vinylhound",
@@ -224,6 +266,10 @@ describe("DiscoveryServiceConfigSchema", () => {
 describe("QueueWorkerConfigSchema", () => {
   const baseEnv = {
     DATABASE_URL: "postgresql://vinylhound:password@localhost/vinylhound",
+    SCAN_DATABASE_URL:
+      "postgresql://vinylhound_scan_app:password@localhost/vinylhound",
+    CORE_DATABASE_URL:
+      "postgresql://vinylhound_core_app:password@localhost/vinylhound",
     S3_REGION: "us-east-1",
     S3_BUCKET: "vinylhound",
   };
@@ -245,6 +291,12 @@ describe("QueueWorkerConfigSchema", () => {
       SQS_QUEUE_URL: "https://sqs.us-east-1.amazonaws.com/123/scans.fifo",
       SQS_DEAD_LETTER_QUEUE_URL:
         "https://sqs.us-east-1.amazonaws.com/123/scans-dlq.fifo",
+      // P4.2 Task 3: the two confirmation-pipeline queues, also required
+      // under QUEUE_DRIVER=sqs.
+      SQS_CONFIRMATION_PROCESSING_QUEUE_URL:
+        "https://sqs.us-east-1.amazonaws.com/123/confirmation-processing.fifo",
+      SQS_CONFIRMATION_COMPLETION_QUEUE_URL:
+        "https://sqs.us-east-1.amazonaws.com/123/confirmation-completion.fifo",
     });
 
     expect(config.REDIS_URL).toBeUndefined();
@@ -278,6 +330,69 @@ describe("QueueWorkerConfigSchema", () => {
         ...baseEnv,
         REDIS_URL: "redis://localhost:6379",
         ABANDONED_UPLOAD_CLEANUP_INTERVAL_MS: "1000",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("defaults confirmation reconciliation to a 1-minute poll and 5-minute staleness threshold", () => {
+    const config = QueueWorkerConfigSchema.parse({
+      ...baseEnv,
+      REDIS_URL: "redis://localhost:6379",
+    });
+
+    expect(config.CONFIRMATION_RECONCILIATION_POLL_INTERVAL_MS).toBe(60_000);
+    expect(config.CONFIRMATION_RECONCILIATION_STALE_AFTER_MS).toBe(300_000);
+    expect(config.CONFIRMATION_RECONCILIATION_BATCH_SIZE).toBe(50);
+  });
+
+  it("rejects a confirmation reconciliation staleness threshold below ten seconds", () => {
+    expect(
+      QueueWorkerConfigSchema.safeParse({
+        ...baseEnv,
+        REDIS_URL: "redis://localhost:6379",
+        CONFIRMATION_RECONCILIATION_STALE_AFTER_MS: "1000",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("defaults the account-deletion sweep to a 1-minute poll and 50-row batch (P4.2 Task 6)", () => {
+    const config = QueueWorkerConfigSchema.parse({
+      ...baseEnv,
+      REDIS_URL: "redis://localhost:6379",
+    });
+
+    expect(config.ACCOUNT_DELETION_POLL_INTERVAL_MS).toBe(60_000);
+    expect(config.ACCOUNT_DELETION_BATCH_SIZE).toBe(50);
+  });
+
+  it("rejects an account-deletion poll interval below one second", () => {
+    expect(
+      QueueWorkerConfigSchema.safeParse({
+        ...baseEnv,
+        REDIS_URL: "redis://localhost:6379",
+        ACCOUNT_DELETION_POLL_INTERVAL_MS: "500",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("defaults confirmation dispatch to a faster poll than the analysis outbox (P4.2 Task 5)", () => {
+    const config = QueueWorkerConfigSchema.parse({
+      ...baseEnv,
+      REDIS_URL: "redis://localhost:6379",
+    });
+
+    expect(config.CONFIRMATION_DISPATCH_POLL_INTERVAL_MS).toBe(200);
+    expect(config.CONFIRMATION_DISPATCH_POLL_INTERVAL_MS).toBeLessThan(
+      config.OUTBOX_POLL_INTERVAL_MS,
+    );
+  });
+
+  it("rejects a confirmation dispatch poll interval below 50ms", () => {
+    expect(
+      QueueWorkerConfigSchema.safeParse({
+        ...baseEnv,
+        REDIS_URL: "redis://localhost:6379",
+        CONFIRMATION_DISPATCH_POLL_INTERVAL_MS: "10",
       }).success,
     ).toBe(false);
   });

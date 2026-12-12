@@ -199,6 +199,35 @@ resource "aws_secretsmanager_secret_version" "database_url" {
   secret_id     = aws_secretsmanager_secret.database_url.id
   secret_string = "postgresql://vinylhound:${random_password.database.result}@${aws_rds_cluster.main.endpoint}:5432/vinylhound"
 }
+
+# P4.2 Task 7 (ADR-0030): see the identical staging resources in
+# infra/terraform/environment/database.tf for the full reasoning. Production
+# keeps its own independently generated passwords.
+resource "random_password" "scan_database" {
+  length  = 32
+  special = false
+}
+resource "random_password" "core_database" {
+  length  = 32
+  special = false
+}
+resource "aws_secretsmanager_secret" "scan_database_url" {
+  name                    = "${local.name}/scan-database-url"
+  recovery_window_in_days = 30
+}
+resource "aws_secretsmanager_secret_version" "scan_database_url" {
+  secret_id     = aws_secretsmanager_secret.scan_database_url.id
+  secret_string = "postgresql://vinylhound_scan_app:${random_password.scan_database.result}@${aws_rds_cluster.main.endpoint}:5432/vinylhound"
+}
+resource "aws_secretsmanager_secret" "core_database_url" {
+  name                    = "${local.name}/core-database-url"
+  recovery_window_in_days = 30
+}
+resource "aws_secretsmanager_secret_version" "core_database_url" {
+  secret_id     = aws_secretsmanager_secret.core_database_url.id
+  secret_string = "postgresql://vinylhound_core_app:${random_password.core_database.result}@${aws_rds_cluster.main.endpoint}:5432/vinylhound"
+}
+
 resource "aws_secretsmanager_secret" "clerk_secret_key" {
   name                    = "${local.name}/clerk-secret-key"
   recovery_window_in_days = 30
@@ -253,6 +282,61 @@ resource "aws_sqs_queue_redrive_allow_policy" "scan" {
   redrive_allow_policy = jsonencode({
     redrivePermission = "byQueue"
     sourceQueueArns   = [aws_sqs_queue.scan.arn]
+  })
+}
+
+# P4.2 Task 3 (ADR-0028): the two confirmation-pipeline hops, mirroring the
+# scan-analysis queue/DLQ pair above exactly. The worker pod polls all three
+# itself (apps/worker/src/index.ts), so no separate compute is added.
+resource "aws_sqs_queue" "confirmation_processing_dead_letter" {
+  name                      = "${local.name}-confirmation-processing-dlq.fifo"
+  fifo_queue                = true
+  message_retention_seconds = 1209600
+  sqs_managed_sse_enabled   = true
+}
+resource "aws_sqs_queue" "confirmation_processing" {
+  name                       = "${local.name}-confirmation-processing.fifo"
+  fifo_queue                 = true
+  message_retention_seconds  = 1209600
+  visibility_timeout_seconds = 180
+  receive_wait_time_seconds  = 20
+  sqs_managed_sse_enabled    = true
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.confirmation_processing_dead_letter.arn
+    maxReceiveCount     = 5
+  })
+}
+resource "aws_sqs_queue_redrive_allow_policy" "confirmation_processing" {
+  queue_url = aws_sqs_queue.confirmation_processing_dead_letter.id
+  redrive_allow_policy = jsonencode({
+    redrivePermission = "byQueue"
+    sourceQueueArns   = [aws_sqs_queue.confirmation_processing.arn]
+  })
+}
+
+resource "aws_sqs_queue" "confirmation_completion_dead_letter" {
+  name                      = "${local.name}-confirmation-completion-dlq.fifo"
+  fifo_queue                = true
+  message_retention_seconds = 1209600
+  sqs_managed_sse_enabled   = true
+}
+resource "aws_sqs_queue" "confirmation_completion" {
+  name                       = "${local.name}-confirmation-completion.fifo"
+  fifo_queue                 = true
+  message_retention_seconds  = 1209600
+  visibility_timeout_seconds = 180
+  receive_wait_time_seconds  = 20
+  sqs_managed_sse_enabled    = true
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.confirmation_completion_dead_letter.arn
+    maxReceiveCount     = 5
+  })
+}
+resource "aws_sqs_queue_redrive_allow_policy" "confirmation_completion" {
+  queue_url = aws_sqs_queue.confirmation_completion_dead_letter.id
+  redrive_allow_policy = jsonencode({
+    redrivePermission = "byQueue"
+    sourceQueueArns   = [aws_sqs_queue.confirmation_completion.arn]
   })
 }
 

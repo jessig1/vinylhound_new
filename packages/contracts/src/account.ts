@@ -59,7 +59,10 @@ export const AccountExportConfirmationSchema = z
     // (ADR-0018). The decision itself is still the user's data and is
     // exported, so both the item reference and its list can be absent.
     libraryItemId: z.string().uuid().nullable(),
-    releaseId: z.string().uuid(),
+    // Null while the async confirmation pipeline (P4.2 Task 3) has not yet
+    // resolved a release for a `pending` confirmation.
+    releaseId: z.string().uuid().nullable(),
+    status: z.enum(["pending", "completed"]),
     artist: z.string().min(1),
     title: z.string().min(1),
     list: LibraryListSchema.nullable(),
@@ -145,6 +148,14 @@ export const AccountExportResponseSchema = z
 export const DeleteAccountResponseSchema = z
   .object({
     id: z.string().uuid(),
+    // P4.2 Task 6 (new ADR): "deleted" if the account had no pending scan
+    // confirmations and was hard-deleted immediately, the same synchronous
+    // behavior this endpoint always had. "pending" means deletion was
+    // durably accepted (no new confirmation can start) but deferred until
+    // an in-flight confirmation settles -- the caller's account is not yet
+    // gone, and no further action is required; the background sweep
+    // finishes it.
+    status: z.enum(["deleted", "pending"]),
   })
   .strict();
 

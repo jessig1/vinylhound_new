@@ -84,26 +84,108 @@ in P4.1 Task 5 alongside its own ECR repository and IAM/Pod execution role.
 Development is unaffected: it keeps the in-process adapter under ADR-0025's
 tier scope.
 
-## Scan and core services (P4.2, ADR-0027)
+## Scan and core services (P4.2, ADR-0027 through ADR-0030)
 
-Roadmap P4.2 extracts a second boundary: `scan` (scans, batches, images,
-attempts, and reviewed confirmations) and `core` (users, catalog, library,
-copies, favorites, and playlists). ADR-0027 assigns each of the fifteen
-existing tables to one of the two and keeps a single physical PostgreSQL
-deployment for now — two Postgres schemas and two least-privilege
-credentials, no cross-schema `GRANT`, replacing today's single undivided
-schema and single `DATABASE_URL`. `confirmScan`'s one transaction across
-`scan_attempts`/`scan_candidates`, catalog (`albums`/`releases`/
-`catalog_references`), `library_items`/`library_copies`, and
-`scan_confirmations` (ADR-0005) and `deleteAccount`'s one transaction across
-both schemas (ADR-0014) are today's clearest examples of the coupling this
-boundary targets; eight existing foreign keys will cross the new schema line
-once it takes effect, named exactly in ADR-0027, and stay in place
-unchanged until Task 3 (supersedes ADR-0005) and Task 6 (replaces the
-`restrict` FK and makes account deletion a retryable cross-schema workflow)
-remove the need for them. No schema, role, or code changes exist yet: this
-is a decision record ahead of the extraction, the same shape ADR-0025 was
-for discovery.
+Roadmap P4.2 extracted a second boundary: `scan` (scans, batches, images,
+attempts, reviewed confirmations, and the outbox) and `core` (users,
+catalog, library, copies, favorites, playlists, and confirmation receipts).
+**Task 7 (ADR-0030) completed the physical cutover**: two Postgres schemas
+and two least-privilege roles (`vinylhound_scan_app`/`vinylhound_core_app`)
+in one physical PostgreSQL deployment, no cross-schema `GRANT` in either
+direction, replacing the single undivided schema and single `DATABASE_URL`
+every prior P4.2 task worked ahead of. Every repository function now takes
+a role-scoped, compiler-checked `ScanDatabase` or `CoreDatabase` handle
+(`packages/database/src/database.ts`) instead of one opaque connection;
+`apps/web`'s and `apps/worker`'s entry points construct both at startup and
+route each call, handler, and background sweep to the one matching the
+table(s) it touches. The eight cross-schema foreign keys ADR-0027 named are
+gone (migration 022, the "writer switch"): three `→ users` cascades became
+plain UUID attributes (an authenticated-request-path invariant, as
+ADR-0027 predicted), `confirmed_from_scan_id` became a fixed audit
+reference, and the three remaining `scan_confirmations` FKs into `core`
+became soft references backed by application-level liveness checks and
+best-effort projections. **A Postgres nuance worth stating plainly**: a
+cross-schema FK's referential-integrity check runs with the referenced
+table's owner rights, not the connecting role's, so those eight FKs kept
+silently working through the schema/role split itself (migration 021,
+additive and behavior-neutral by design) — the GRANT boundary alone never
+removed them; migration 022 dropping them on purpose is what actually did.
+See ADR-0030 for the full design, including the account-deletion
+two-phase workflow, the ADR-0018 liveness/self-heal replacement for the
+FKs that used to null a stale reference automatically, and the denormalized
+`library_items.confirmed_release` that replaced library reads' only
+cross-schema SQL join (search/sort/pagination, ADR-0023, cannot span two
+connections).
+
+**Task 6 (ADR-0029) made account deletion a durable, drain-then-delete
+workflow**, closing the coupling `deleteAccount`'s single cross-schema
+transaction (ADR-0014) represented. `DELETE /api/v1/account` still
+hard-deletes immediately when the account has no `pending` `scan_confirmations`
+(the common case, unchanged from before); otherwise it durably records the
+request (`users.deletionRequestedAt`) and defers the hard delete to a
+background sweep that finalizes once every pending confirmation drains.
+`confirmScan` refuses to start a new confirmation once deletion has been
+requested. This closes the race ADR-0028 documented and left open: a
+`scan.confirmed.v1` event already dispatched before a delete request can
+still be processed by `processScanConfirmation` against a `users` row that
+is guaranteed to still exist, instead of racing account deletion into a
+foreign-key violation.
+
+**Task 3 (ADR-0028) replaced `confirmScan`'s single cross-boundary
+transaction with a three-hop async pipeline**, all still running inside
+today's one `apps/worker` process:
+
+1. `confirmScan` (scan-owned) records a `pending` `scan_confirmations` row
+   and enqueues a `scan.confirmed.v1` event via the generalized
+   `outbox_messages` table (Task 2).
+2. `processScanConfirmation` (core-owned) consumes that event, resolves the
+   release, writes `library_items`/`library_copies`, and atomically records a
+   `confirmation_receipts` row — an inbox dedupe guard and the
+   `confirmation.completed.v1` event to dispatch, in one row.
+3. `applyConfirmationCompletion` (scan-owned) consumes that event and
+   projects the result onto `scan_confirmations`, flipping its `status` to
+   `completed`.
+
+The scan page's existing queued/processing poll loop now also polls while a
+confirmation is `pending`, so the UI never reports a completed save before
+the projection lands. See ADR-0028 for the full design (Task 4: replay/
+conflict polish and UI; Task 5: isolated dispatch and a latency target; Task
+6, ADR-0029: the FK policy and account-deletion rework; Task 7, ADR-0030,
+above: the physical schema/role/connection cutover that completes P4.2).
+
+**Task 5 isolated hop 1 -> 2 dispatch from scan-analysis dispatch and set a
+latency target.** `dispatchNextOutboxMessage` now scopes its claim to the
+topics registered with it, so `apps/worker` runs `scan.analyze.v1` and
+`scan.confirmed.v1` as two independent dispatch loops against
+`outbox_messages` rather than one shared FIFO claim -- a deep analysis
+backlog can no longer delay a newer confirmation event. Both confirmation
+hops (`scan.confirmed.v1` dispatch and the existing `confirmation_receipts`
+dispatch) run on a new, faster `CONFIRMATION_DISPATCH_POLL_INTERVAL_MS`
+(200ms default), independent of the analysis-only `OUTBOX_POLL_INTERVAL_MS`.
+The confirmation-to-library latency target (p95 ≤ 2000ms,
+`scan_confirmations.confirmedAt` to `confirmation.completed.v1`'s
+`completedAt`) is directly measured, not just estimated:
+`applyConfirmationCompletion` returns the latency and the worker logs it as
+`confirmationToLibraryLatencyMs`. See ADR-0028's 2026-09-21 amendment.
+
+## Platform delivery repository (P4.3 Task 1, ADR-0031)
+
+A decision record only — nothing described here has been created yet.
+ADR-0031 documents the target split for a future, dedicated platform
+repository: the four `infra/terraform/` roots (`bootstrap`, `development`,
+`environment`, `production`), `infra/kubernetes/**`, and every workflow step
+that applies Terraform or deploys would move there; Dockerfiles, application
+source, `ci.yml`/`security.yml`, and each service image's build-and-push
+step stay in this repository, so the platform repository never needs
+application build context and only ever consumes an already-built, already-
+scanned image by immutable digest — the same `staging-passed-<sha>`
+promotion contract staging and production already use today, preserved
+unchanged. OIDC roles would narrow along a second axis (per-repository
+build role, plus per-environment deploy roles scoped to the AWS services
+each Terraform root actually manages, replacing today's one broad policy
+shared across all three environments). See ADR-0031 for the full inventory
+and rationale; P4.3 Tasks 2-4 perform the actual inventory, rehearsed
+transfer, and staging demonstration.
 
 ## Deployment evolution
 

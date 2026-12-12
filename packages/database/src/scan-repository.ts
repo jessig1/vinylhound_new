@@ -9,24 +9,26 @@ import {
   RETRYABLE_SCAN_STATUSES,
   MAX_SCANS_PER_BATCH,
   type ImageMimeType,
+  type CropProvenance,
   type ImageViewType,
   type IngestionSource,
   type QuotaHeadroomReason,
 } from "@vinylhound/contracts";
 import { estimateTokenUsageCostUsd } from "@vinylhound/domain";
 
-import type { Database } from "./database.ts";
+import type { ScanDatabase } from "./database.ts";
 import {
+  accountDeletions,
   batches,
   imageAssets,
   outboxMessages,
   scanAttempts,
   scanConfirmations,
   scans,
-  users,
 } from "./schema.ts";
 
 export type DatabaseCommandErrorCode =
+  | "account_deleting"
   | "batch_scan_limit"
   | "conflict"
   | "invalid_cursor"
@@ -48,43 +50,7 @@ export class DatabaseCommandError extends Error {
   }
 }
 
-export async function ensureDevelopmentUser(db: Database, userId: string) {
-  await db.insert(users).values({ id: userId }).onConflictDoNothing();
-}
-
-export async function getOrCreateUserIdByClerkId(
-  db: Database,
-  clerkUserId: string,
-): Promise<string> {
-  const existing = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(eq(users.clerkUserId, clerkUserId))
-    .limit(1);
-  if (existing[0]) {
-    return existing[0].id;
-  }
-
-  await db
-    .insert(users)
-    .values({ clerkUserId })
-    .onConflictDoNothing({ target: users.clerkUserId });
-
-  const row = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(eq(users.clerkUserId, clerkUserId))
-    .limit(1);
-  if (!row[0]) {
-    throw new DatabaseCommandError(
-      "conflict",
-      "Failed to resolve or provision a user for the authenticated identity.",
-    );
-  }
-  return row[0].id;
-}
-
-export type ImageObjectVariant = "original" | "analysis" | "thumbnail";
+export type ImageObjectVariant = "original" | "crop" | "analysis" | "thumbnail";
 
 export function deriveImageObjectKey(
   input: { userId: string; scanId: string; imageId: string },
@@ -94,7 +60,7 @@ export function deriveImageObjectKey(
 }
 
 export async function createOrGetScan(
-  db: Database,
+  db: ScanDatabase,
   input: {
     userId: string;
     source: IngestionSource;
@@ -109,6 +75,25 @@ export async function createOrGetScan(
   },
 ) {
   return db.transaction(async (transaction) => {
+    // P4.2 Task 7 (ADR-0030): before the FK from scans.user_id into
+    // core.users existed, dropping it (migration 022) also removed an
+    // incidental protection -- a new scan row for a user mid-deletion used
+    // to need a FOR KEY SHARE lock on that user's row to satisfy the FK,
+    // which blocked behind deleteAccount's own FOR UPDATE lock and then
+    // failed once the row was gone. That is gone now that user_id is a
+    // plain attribute, so this checks the same scan-local tombstone
+    // confirmScan already checks (confirmation-repository.ts), refusing a
+    // brand new scan for an account whose deletion has been requested.
+    const deletionFlag = await transaction.query.accountDeletions.findFirst({
+      where: eq(accountDeletions.userId, input.userId),
+    });
+    if (deletionFlag) {
+      throw new DatabaseCommandError(
+        "account_deleting",
+        "This account is being deleted and can no longer create scans.",
+      );
+    }
+
     if (input.batchId) {
       const [batch] = await transaction
         .select({ id: batches.id })
@@ -219,11 +204,12 @@ export interface CreateImageUploadInput {
   mimeType: ImageMimeType;
   sizeBytes: number;
   checksumSha256: string;
+  crop?: CropProvenance;
   maxImages: number;
 }
 
 export async function createOrGetImageUpload(
-  db: Database,
+  db: ScanDatabase,
   input: CreateImageUploadInput,
 ) {
   return db.transaction(async (transaction) => {
@@ -257,7 +243,8 @@ export async function createOrGetImageUpload(
         existing.viewType !== viewType ||
         existing.mimeType !== input.mimeType ||
         existing.sizeBytes !== input.sizeBytes ||
-        existing.checksumSha256 !== input.checksumSha256
+        existing.checksumSha256 !== input.checksumSha256 ||
+        !sameCropProvenance(existing.cropProvenance, input.crop ?? null)
       ) {
         throw new DatabaseCommandError(
           "conflict",
@@ -295,6 +282,7 @@ export async function createOrGetImageUpload(
         mimeType: input.mimeType,
         sizeBytes: input.sizeBytes,
         checksumSha256: input.checksumSha256,
+        cropProvenance: input.crop ?? null,
       })
       .returning();
 
@@ -302,8 +290,31 @@ export async function createOrGetImageUpload(
   });
 }
 
+function sameCropProvenance(
+  left: CropProvenance | null,
+  right: CropProvenance | null,
+) {
+  if (!left || !right) return left === right;
+  return (
+    left.mimeType === right.mimeType &&
+    left.sizeBytes === right.sizeBytes &&
+    left.checksumSha256 === right.checksumSha256 &&
+    left.width === right.width &&
+    left.height === right.height &&
+    left.sourceWidth === right.sourceWidth &&
+    left.sourceHeight === right.sourceHeight &&
+    left.transformVersion === right.transformVersion &&
+    left.capturedAt === right.capturedAt &&
+    left.corners.every(
+      (point, index) =>
+        point.x === right.corners[index]!.x &&
+        point.y === right.corners[index]!.y,
+    )
+  );
+}
+
 export async function getImageUploadForUser(
-  db: Database,
+  db: ScanDatabase,
   input: { userId: string; scanId: string; imageId: string },
 ) {
   const [result] = await db
@@ -325,7 +336,7 @@ export async function getImageUploadForUser(
 }
 
 export async function completeImageUpload(
-  db: Database,
+  db: ScanDatabase,
   input: {
     userId: string;
     scanId: string;
@@ -401,7 +412,7 @@ export interface QuotaHeadroomSnapshot {
 }
 
 type Queryable =
-  Database | Parameters<Parameters<Database["transaction"]>[0]>[0];
+  ScanDatabase | Parameters<Parameters<ScanDatabase["transaction"]>[0]>[0];
 
 /**
  * Reads the same three usage signals `enforceScanQuota` enforces, without
@@ -532,7 +543,7 @@ function quotaHeadroomBlockedMessage(reason: QuotaHeadroomReason | null) {
  * under concurrency; never treat `admissible: true` as a submit guarantee.
  */
 export async function getScanQuotaHeadroomForUser(
-  db: Database,
+  db: ScanDatabase,
   input: { userId: string; limits?: ScanQuotaLimits; now?: Date },
 ): Promise<QuotaHeadroomSnapshot> {
   return computeQuotaHeadroom(db, {
@@ -543,7 +554,7 @@ export async function getScanQuotaHeadroomForUser(
 }
 
 async function enforceScanQuota(
-  transaction: Parameters<Parameters<Database["transaction"]>[0]>[0],
+  transaction: Parameters<Parameters<ScanDatabase["transaction"]>[0]>[0],
   input: { userId: string; limits: ScanQuotaLimits; now: Date },
 ) {
   // Serializing quota checks per user makes concurrent browser tabs/batch
@@ -568,7 +579,7 @@ function analyzeScanJobId(scanId: string, attemptNumber: number) {
 }
 
 export async function submitScan(
-  db: Database,
+  db: ScanDatabase,
   input: {
     userId: string;
     scanId: string;
@@ -688,7 +699,7 @@ export async function submitScan(
 }
 
 export async function retryScan(
-  db: Database,
+  db: ScanDatabase,
   input: {
     userId: string;
     scanId: string;
@@ -808,7 +819,7 @@ const DISMISSIBLE_RESULT_STATUSES = new Set([
 ]);
 
 export async function cancelScan(
-  db: Database,
+  db: ScanDatabase,
   input: { userId: string; scanId: string },
 ) {
   return db.transaction(async (transaction) => {
@@ -881,7 +892,7 @@ export interface AbandonedScanCleanupResult {
  * variants per image, mirroring `deleteAccount`'s cleanup).
  */
 export async function cleanupAbandonedScans(
-  db: Database,
+  db: ScanDatabase,
   input: { olderThan: Date; limit: number },
 ): Promise<AbandonedScanCleanupResult[]> {
   const candidates = await db
@@ -918,7 +929,10 @@ export async function cleanupAbandonedScans(
       if (scan.status !== "awaiting_upload") continue;
 
       const images = await transaction
-        .select({ id: imageAssets.id })
+        .select({
+          id: imageAssets.id,
+          cropProvenance: imageAssets.cropProvenance,
+        })
         .from(imageAssets)
         .where(eq(imageAssets.scanId, scan.id));
 
@@ -940,8 +954,14 @@ export async function cleanupAbandonedScans(
             scanId: scan.id,
             imageId: image.id,
           };
-          return (["original", "analysis", "thumbnail"] as const).map(
-            (variant) => deriveImageObjectKey(lookup, variant),
+          const variants: ImageObjectVariant[] = [
+            "original",
+            "analysis",
+            "thumbnail",
+          ];
+          if (image.cropProvenance) variants.push("crop");
+          return variants.map((variant) =>
+            deriveImageObjectKey(lookup, variant),
           );
         }),
       });
@@ -951,7 +971,7 @@ export async function cleanupAbandonedScans(
 }
 
 export async function createOrGetBatch(
-  db: Database,
+  db: ScanDatabase,
   input: { userId: string; idempotencyKey: string },
 ) {
   const [created] = await db
@@ -983,7 +1003,7 @@ export async function createOrGetBatch(
 }
 
 export async function getBatchForUser(
-  db: Database,
+  db: ScanDatabase,
   input: { userId: string; batchId: string },
 ) {
   const batch = await db.query.batches.findFirst({

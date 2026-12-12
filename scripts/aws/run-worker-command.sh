@@ -2,18 +2,41 @@
 set -euo pipefail
 
 operation="${1:-}"
+# --experimental-transform-types: an ECS containerOverrides command replaces
+# the image's own CMD entirely (Dockerfile.worker's CMD, not ENTRYPOINT), so
+# this flag must be repeated here or the cross-package .ts resolution these
+# scripts also hit (packages/*'s constructor parameter properties, e.g.
+# scan-repository.ts's DatabaseCommandError) throws
+# ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX in Node's default strip-only mode — see
+# Dockerfile.worker's own CMD comment for the full explanation. Found live
+# via P4.3 Task 3's staging cutover (the first real migrate invocation
+# staging has ever run), not by inspection.
 case "$operation" in
   migrate)
-    command_json='["node","apps/worker/dist/migrate.js"]'
+    command_json='["node","--experimental-transform-types","apps/worker/dist/migrate.js"]'
     ;;
   drain-check)
-    command_json='["node","apps/worker/dist/ops.js","drain-check"]'
+    command_json='["node","--experimental-transform-types","apps/worker/dist/ops.js","drain-check"]'
     ;;
   reconcile-queue)
-    command_json='["node","apps/worker/dist/ops.js","reconcile-queue"]'
+    command_json='["node","--experimental-transform-types","apps/worker/dist/ops.js","reconcile-queue"]'
+    ;;
+  rollback)
+    # P4.3 Task 4: count defaults to 1 (one migration reversed), matching
+    # docs/OPERATIONS.md's "Scan/core schema and role rollback" runbook's
+    # own step-by-step (022 alone, then a separate `rollback` call for 021).
+    count="${2:-1}"
+    command_json="$(jq -cn --arg count "$count" '["node","--experimental-transform-types","apps/worker/dist/rollback.js",$count]')"
+    ;;
+  validate-fks)
+    # P4.3 Task 4: the deployed-environment-compatible VALIDATE CONSTRAINT
+    # pass docs/OPERATIONS.md's rollback runbook flagged as "not yet built"
+    # -- runs after reversing 022 (step 2) to confirm all eight FKs are
+    # clean, or report exactly which have real violations to reconcile.
+    command_json='["node","--experimental-transform-types","apps/worker/dist/validate-fks.js"]'
     ;;
   *)
-    echo "Usage: $0 <migrate|drain-check|reconcile-queue>" >&2
+    echo "Usage: $0 <migrate|drain-check|reconcile-queue|rollback|validate-fks> [count]" >&2
     exit 64
     ;;
 esac

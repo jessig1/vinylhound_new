@@ -62,12 +62,16 @@ resource "aws_iam_role_policy" "execution_secrets" {
   for_each = {
     web = [
       aws_secretsmanager_secret.database_url.arn,
+      aws_secretsmanager_secret.scan_database_url.arn,
+      aws_secretsmanager_secret.core_database_url.arn,
       aws_secretsmanager_secret.clerk_secret_key.arn,
       aws_secretsmanager_secret.clerk_publishable_key.arn,
       aws_secretsmanager_secret.discovery_shared_secret.arn
     ]
     worker = [
       aws_secretsmanager_secret.database_url.arn,
+      aws_secretsmanager_secret.scan_database_url.arn,
+      aws_secretsmanager_secret.core_database_url.arn,
       aws_secretsmanager_secret.openai_api_key.arn
     ]
     discovery = [
@@ -132,7 +136,14 @@ resource "aws_iam_role_policy" "worker" {
         "sqs:ReceiveMessage",
         "sqs:SendMessage"
       ]
-      Resource = [aws_sqs_queue.scan.arn, aws_sqs_queue.scan_dead_letter.arn]
+      Resource = [
+        aws_sqs_queue.scan.arn,
+        aws_sqs_queue.scan_dead_letter.arn,
+        aws_sqs_queue.confirmation_processing.arn,
+        aws_sqs_queue.confirmation_processing_dead_letter.arn,
+        aws_sqs_queue.confirmation_completion.arn,
+        aws_sqs_queue.confirmation_completion_dead_letter.arn
+      ]
       }, {
       Effect   = "Allow"
       Action   = ["s3:ListBucket"]
@@ -161,6 +172,11 @@ locals {
     { name = "QUEUE_DRIVER", value = "sqs" },
     { name = "SQS_QUEUE_URL", value = aws_sqs_queue.scan.url },
     { name = "SQS_DEAD_LETTER_QUEUE_URL", value = aws_sqs_queue.scan_dead_letter.url },
+    # P4.2 Task 3 (ADR-0028): the two confirmation-pipeline hops.
+    { name = "SQS_CONFIRMATION_PROCESSING_QUEUE_URL", value = aws_sqs_queue.confirmation_processing.url },
+    { name = "SQS_CONFIRMATION_PROCESSING_DEAD_LETTER_QUEUE_URL", value = aws_sqs_queue.confirmation_processing_dead_letter.url },
+    { name = "SQS_CONFIRMATION_COMPLETION_QUEUE_URL", value = aws_sqs_queue.confirmation_completion.url },
+    { name = "SQS_CONFIRMATION_COMPLETION_DEAD_LETTER_QUEUE_URL", value = aws_sqs_queue.confirmation_completion_dead_letter.url },
     { name = "SQS_MAX_RECEIVE_COUNT", value = "5" },
     { name = "SQS_VISIBILITY_TIMEOUT_SECONDS", value = "180" },
     { name = "S3_REGION", value = var.aws_region },
@@ -216,6 +232,8 @@ resource "aws_ecs_task_definition" "web" {
     ])
     secrets = [
       { name = "DATABASE_URL", valueFrom = aws_secretsmanager_secret.database_url.arn },
+      { name = "SCAN_DATABASE_URL", valueFrom = aws_secretsmanager_secret.scan_database_url.arn },
+      { name = "CORE_DATABASE_URL", valueFrom = aws_secretsmanager_secret.core_database_url.arn },
       { name = "CLERK_SECRET_KEY", valueFrom = aws_secretsmanager_secret.clerk_secret_key.arn },
       { name = "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY", valueFrom = aws_secretsmanager_secret.clerk_publishable_key.arn },
       { name = "DISCOVERY_SERVICE_SHARED_SECRET", valueFrom = aws_secretsmanager_secret.discovery_shared_secret.arn }
@@ -277,6 +295,8 @@ resource "aws_ecs_task_definition" "worker" {
     ])
     secrets = [
       { name = "DATABASE_URL", valueFrom = aws_secretsmanager_secret.database_url.arn },
+      { name = "SCAN_DATABASE_URL", valueFrom = aws_secretsmanager_secret.scan_database_url.arn },
+      { name = "CORE_DATABASE_URL", valueFrom = aws_secretsmanager_secret.core_database_url.arn },
       { name = "OPENAI_API_KEY", valueFrom = aws_secretsmanager_secret.openai_api_key.arn }
     ]
     healthCheck = {

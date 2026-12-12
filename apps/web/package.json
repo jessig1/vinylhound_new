@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:https": "node ../../scripts/dev-https.mjs",
     "build": "next build",
     "start": "next start",
     "test:e2e": "playwright test --project=mobile-chromium",
@@ -11,14 +12,14 @@
   },
   "dependencies": {
     "@clerk/nextjs": "^7.8.3",
-    "@next/env": "^16.3.2",
+    "@next/env": "^16.3.3",
     "@vinylhound/catalog": "^0.1.0",
     "@vinylhound/config": "^0.1.0",
     "@vinylhound/contracts": "^0.1.0",
     "@vinylhound/database": "^0.1.0",
     "@vinylhound/domain": "0.1.0",
     "@vinylhound/storage": "^0.1.0",
-    "next": "16.3.4",
+    "next": "16.4.5",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },

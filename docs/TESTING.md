@@ -17,6 +17,78 @@
 
 CI should never require production secrets or make billable OpenAI calls. Provider integration tests are opt-in and use a dedicated low-budget project.
 
+## Experimental cover capture (P5.1 Task 1)
+
+`CAPTURE_CANDIDATE_MODE_ENABLED=false` is the default; live camera capture
+uses a manual shutter. For local candidate-mode trials, set it to `true` in
+the root `.env` and restart the web process. Do not enable public automatic
+capture until P5.2/P5.3's private detector/device and AI gates pass.
+Use the [P5.1 per-device gate sheet](CAPTURE_GATE_EVALUATION.md) to record
+physical camera results with counts and denominators. The first private webcam
+trial failed exploratory recall/crop checks; iPhone and Android have no scored
+results yet.
+
+The layered detector now combines luminance and color edges, strong and
+scene-adapted edge passes, four-side support, size/position/perspective checks,
+crop detail, and temporal stability. The camera shows **Cover edges**, **Framing**,
+**Image detail**, and hold-steady progress, with persistent instructions to move
+closer/back, center the cover, face the camera, improve edge contrast, or let
+focus settle. Amber dashed outlines are tentative; they do not authorize a
+capture. A larger incomplete sleeve boundary blocks a nested artwork crop.
+After a prolonged search, guidance suggests a contrasting background, avoiding
+reflections, and manual capture. Reflections are an advisory suggestion, not
+a measured glare classifier. Geometry still cannot prove an object is an album.
+
+Synthetic regression scenes cover weak-contrast and similar-luminance color
+boundaries, small and clipped sleeves, nested artwork, dark/light artwork,
+detail loss, noisy/gradient backgrounds, and multiple targets. The live-camera
+browser journey corrects a small cover and a clipped cover before automatic
+capture of a weak-contrast target. These are implementation checks; replay the
+original private webcam clip and collect physical phone trials before claiming
+that the reported real-camera misses are fixed.
+
+Unit tests under `apps/web/src/app/scan/camera/` exercise synthetic negative
+scenes, normalized corners, time-based tracking, best-frame selection,
+duplicates, and replacement. Browser tests use actual synthetic canvas images
+and the bundled worker; they submit through the existing signed-upload path
+with the non-billable e2e worker. Run the focused camera journey with:
+
+```bash
+npm run test:e2e --workspace @vinylhound/web -- live-camera.e2e.ts
+```
+
+The e2e environment explicitly enables candidate mode. Tests cover no-cover
+intervals, held covers, replacement/reintroduction, manual fallback, and stale
+encoding after pause. Passing these tests is not a real-camera accuracy claim.
+P5.1 Task 3 uploads the accepted full camera frame and the exact local crop
+preview as private linked objects. Completion validates both before deriving
+the analysis and thumbnail images from the crop. Manual and file uploads still
+derive both from their full source. Device recall and crop quality remain
+P5.2 gates; a structurally valid crop can still show the wrong artwork.
+P5.1 Task 2 browser checks also cover a 20-record local bound, an authoritative
+quota pause, retry with stable scan identity, one shared batch rollover under
+concurrent full-batch responses, cancel during an in-flight request, resuming
+submission after refresh without reattaching completed bytes, and preserving
+completed batch links after refresh. The queue counts retained photo/preview
+bytes and reserves the uncompressed source while encoding against a 32 MiB
+local limit. Real phone/webcam memory and detector accuracy remain P5.2 work.
+
+For local camera and upload trials, use `http://localhost:3000/scan` on the
+development computer or HTTPS from another device. HTTP LAN/WSL addresses do
+not expose camera or image hashing APIs. Browser UUID generation falls back
+to `getRandomValues` when `randomUUID` is absent, allowing drafts and review
+actions to render. The scan-flow upload/review regression disables native
+UUIDs throughout the journey; a separate test checks clear guidance when
+image hashing is unavailable.
+
+`npm run dev` uses HTTP; localhost supports these browser APIs without TLS.
+For explicit local HTTPS, stop that server and run `npm run dev:https` before
+opening `https://localhost:3000/scan`. Next.js generates development
+certificates on first use. On Windows, the command limits mkcert to the
+operating system trust store because Java's protected certificate store can
+otherwise cause Next.js to fall back to HTTP. Confirm that the server prints
+an HTTPS URL.
+
 ## Evaluation dataset
 
 Store consented images outside the public repository with a versioned manifest containing:
@@ -53,6 +125,7 @@ npm run build
 npm run test:integration
 npm run test:e2e
 npm run test:e2e:matrix
+npm run eval:scaffold -- --manifest <private-manifest-path> --image-root <private-image-dir>
 npm run eval:ai -- --manifest <private-manifest-path> --dry-run
 npm run container:build
 terraform -chdir=infra/terraform/bootstrap validate
@@ -62,6 +135,61 @@ terraform -chdir=infra/terraform/production validate
 ```
 
 ## Platform and public-repository gates
+
+### CI reliability
+
+The required `CI / validate` job aggregates the Linux `checks` job and the
+Windows formatting job. It fails if either dependency fails, is skipped, or
+is cancelled. On Linux, formatting, lint, typechecking, tests, contract
+compatibility, and builds continue independently after a successful `npm ci`
+so a formatting error cannot hide a second failure. A failed install stops
+those dependent checks; no check uses `continue-on-error`.
+
+`.gitattributes` sets LF for detected text files without transforming binary
+assets. Prettier explicitly requires LF, matching EditorConfig. Windows CI
+sets `core.autocrlf=true` before checkout to exercise this policy rather than
+relying on the runner's default. Existing checkouts may need a one-time
+`npm run format`; do not validate with `--end-of-line auto`, which tests a
+different policy from CI.
+
+The Linux job also validates all workflow syntax, expressions, and reusable
+workflow calls with a digest-pinned actionlint image. It disables actionlint's
+optional ShellCheck integration; this is a workflow-wiring gate, not a shell
+lint gate. To reproduce it locally with Docker, from the repository root:
+
+```bash
+docker run --rm -v "${PWD}:/repo" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -shellcheck= -color
+```
+
+Affected test/build selection falls back to the full command if its base
+cannot be fetched. Contract compatibility remains strict when an explicit
+base is supplied: inability to fetch that base fails the check. Initial pushes
+and manual development deployments without a previous-event SHA run full
+tests/builds and report the missing compatibility baseline explicitly.
+
+`ci.yml` supports `workflow_call`. Development deployment depends on that
+reusable workflow for the same caller commit, for both push and manual runs.
+The validation job has only `contents: read`; the deployment job alone receives
+OIDC permission and the development environment. This deliberately repeats CI
+on a main push so the deployment gate cannot race a separate workflow or use
+a successful result from a different commit. The public required check name
+stays `CI / validate`, so existing branch rules need no rename. GitHub documents
+the caller context and permission restrictions under
+[reusable workflows](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations).
+
+Dependabot groups TypeScript and typescript-eslint updates. Automatic compiler
+major updates are excluded because TypeScript 7's proposed update failed
+`npm ci` against typescript-eslint 8.68.0's `>=4.8.4 <6.1.0` peer range in both
+CI and container builds. Minor/patch compiler updates and lint-tool updates
+remain enabled. A compiler major is a coordinated migration: check the proposed
+tooling's published peer ranges, update the compiler and lint stack together,
+regenerate the lockfile with normal npm peer resolution, and run `npm ci`,
+`npm run check`, `npm run build`, and `npm run container:build` before changing
+the ignore rule. Do not use `--force` or `--legacy-peer-deps` to make CI green.
+See GitHub's [Dependabot options](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference)
+for group and ignore semantics.
+
+### Infrastructure and security
 
 Pull requests build the web, long-running worker, and Lambda-worker images
 without publishing them, create SBOMs, scan the images, validate all four

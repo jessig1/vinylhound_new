@@ -28,6 +28,12 @@ const InfrastructureConfigShape = {
     .enum(["disable", "require", "verify-full"])
     .default("disable"),
   DATABASE_SSL_CA_BASE64: OptionalNonEmptyStringSchema,
+  // P4.2 Task 7 (ADR-0030): the least-privilege `scan`/`core` role
+  // credentials every repository call site connects with; DATABASE_URL above
+  // stays the unrestricted master credential migrations and role bootstrap
+  // use (see @vinylhound/database's `roles.ts`), never a request path.
+  SCAN_DATABASE_URL: z.string().min(1),
+  CORE_DATABASE_URL: z.string().min(1),
   S3_ENDPOINT: z.url().optional(),
   S3_REGION: z.string().min(1),
   S3_BUCKET: z.string().min(1),
@@ -39,8 +45,11 @@ const InfrastructureConfigShape = {
 
 function validateInfrastructureConfig(
   value: {
+    NODE_ENV?: "development" | "test" | "production";
     DATABASE_SSL_MODE: "disable" | "require" | "verify-full";
     DATABASE_SSL_CA_BASE64?: string;
+    SCAN_DATABASE_URL: string;
+    CORE_DATABASE_URL: string;
     S3_ACCESS_KEY_ID?: string;
     S3_SECRET_ACCESS_KEY?: string;
   },
@@ -61,6 +70,22 @@ function validateInfrastructureConfig(
       code: "custom",
       path: ["DATABASE_SSL_CA_BASE64"],
       message: "A CA certificate is required for verify-full database TLS.",
+    });
+  }
+  // P4.2 Task 7 (ADR-0030): a mis-copied secret that points both roles at the
+  // same credential would silently re-merge the scan/core privilege boundary
+  // this task exists to create. Development is exempt: local Postgres often
+  // starts with a single superuser before `npm run db:migrate` has created
+  // the two least-privilege roles at all.
+  if (
+    value.NODE_ENV === "production" &&
+    value.SCAN_DATABASE_URL === value.CORE_DATABASE_URL
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["CORE_DATABASE_URL"],
+      message:
+        "SCAN_DATABASE_URL and CORE_DATABASE_URL must be different roles in production.",
     });
   }
 }
@@ -214,10 +239,21 @@ export const QueueWorkerConfigSchema = z
       .enum(["disable", "require", "verify-full"])
       .default("disable"),
     DATABASE_SSL_CA_BASE64: OptionalNonEmptyStringSchema,
+    // P4.2 Task 7 (ADR-0030): see the identical fields on
+    // InfrastructureConfigShape above -- duplicated here because
+    // QueueWorkerConfigSchema does not spread that shape.
+    SCAN_DATABASE_URL: z.string().min(1),
+    CORE_DATABASE_URL: z.string().min(1),
     QUEUE_DRIVER: z.enum(["bullmq", "sqs"]).default("bullmq"),
     REDIS_URL: OptionalNonEmptyStringSchema,
     SQS_QUEUE_URL: z.url().optional(),
     SQS_DEAD_LETTER_QUEUE_URL: z.url().optional(),
+    // P4.2 Task 3 (ADR-0028): the two confirmation-pipeline queue hops,
+    // parallel to SQS_QUEUE_URL above.
+    SQS_CONFIRMATION_PROCESSING_QUEUE_URL: z.url().optional(),
+    SQS_CONFIRMATION_PROCESSING_DEAD_LETTER_QUEUE_URL: z.url().optional(),
+    SQS_CONFIRMATION_COMPLETION_QUEUE_URL: z.url().optional(),
+    SQS_CONFIRMATION_COMPLETION_DEAD_LETTER_QUEUE_URL: z.url().optional(),
     SQS_MAX_RECEIVE_COUNT: z.coerce.number().int().min(1).max(20).default(5),
     SQS_VISIBILITY_TIMEOUT_SECONDS: z.coerce
       .number()
@@ -242,7 +278,30 @@ export const QueueWorkerConfigSchema = z
       .max(600_000)
       .default(120_000),
     SCAN_QUEUE_NAME: z.string().min(1).default("vinylhound-scans"),
+    // P4.2 Task 3 (ADR-0028): the two confirmation-pipeline queue names,
+    // parallel to SCAN_QUEUE_NAME above.
+    CONFIRMATION_PROCESSING_QUEUE_NAME: z
+      .string()
+      .min(1)
+      .default("vinylhound-confirmation-processing"),
+    CONFIRMATION_COMPLETION_QUEUE_NAME: z
+      .string()
+      .min(1)
+      .default("vinylhound-confirmation-completions"),
     OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(100).default(1_000),
+    // P4.2 Task 5 (ADR-0028): the two confirmation-pipeline dispatch loops
+    // (`scan.confirmed.v1` out of `outbox_messages`, hop 1 -> 2; and
+    // `confirmation_receipts` -> `confirmation.completed.v1`, hop 2 -> 3) no
+    // longer share OUTBOX_POLL_INTERVAL_MS -- that knob now governs the
+    // scan-analysis dispatch loop only. A faster, dedicated default keeps the
+    // confirmation-to-library latency target low independent of analysis
+    // dispatch cadence.
+    CONFIRMATION_DISPATCH_POLL_INTERVAL_MS: z.coerce
+      .number()
+      .int()
+      .min(50)
+      .max(60_000)
+      .default(200),
     ANALYSIS_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(1),
     // A scan left awaiting_upload with no activity (neither the scan nor
     // any of its images created) for this long is abandoned: canceled, and
@@ -262,6 +321,46 @@ export const QueueWorkerConfigSchema = z
       .max(86_400_000)
       .default(1_800_000),
     ABANDONED_UPLOAD_CLEANUP_BATCH_SIZE: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(500)
+      .default(50),
+    // P4.2 Task 4 (ADR-0028 amendment): a confirmation left `pending` this
+    // long (a BullMQ job that exhausted its attempts, an SQS message that
+    // dead-lettered, a slow deploy window) is re-driven by
+    // `reconcileScanConfirmation` directly, off durably stored data -- a
+    // UX-driven default, not the formal latency target Task 5 owns.
+    CONFIRMATION_RECONCILIATION_POLL_INTERVAL_MS: z.coerce
+      .number()
+      .int()
+      .min(1_000)
+      .max(86_400_000)
+      .default(60_000),
+    CONFIRMATION_RECONCILIATION_STALE_AFTER_MS: z.coerce
+      .number()
+      .int()
+      .min(10_000)
+      .max(86_400_000)
+      .default(300_000),
+    CONFIRMATION_RECONCILIATION_BATCH_SIZE: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(500)
+      .default(50),
+    // P4.2 Task 6 (new ADR): an account whose deletion was requested but had
+    // a `pending` scan_confirmations row at request time is finalized once
+    // nothing is left pending -- this sweep's own poll cadence and batch
+    // size, independent of the confirmation-reconciliation knobs above
+    // (readiness, not staleness, is what gates a candidate here).
+    ACCOUNT_DELETION_POLL_INTERVAL_MS: z.coerce
+      .number()
+      .int()
+      .min(1_000)
+      .max(86_400_000)
+      .default(60_000),
+    ACCOUNT_DELETION_BATCH_SIZE: z.coerce
       .number()
       .int()
       .min(1)
@@ -291,6 +390,28 @@ export const QueueWorkerConfigSchema = z
         code: "custom",
         path: ["SQS_QUEUE_URL"],
         message: "SQS_QUEUE_URL is required when QUEUE_DRIVER is sqs.",
+      });
+    }
+    if (
+      value.QUEUE_DRIVER === "sqs" &&
+      !value.SQS_CONFIRMATION_PROCESSING_QUEUE_URL
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["SQS_CONFIRMATION_PROCESSING_QUEUE_URL"],
+        message:
+          "SQS_CONFIRMATION_PROCESSING_QUEUE_URL is required when QUEUE_DRIVER is sqs.",
+      });
+    }
+    if (
+      value.QUEUE_DRIVER === "sqs" &&
+      !value.SQS_CONFIRMATION_COMPLETION_QUEUE_URL
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["SQS_CONFIRMATION_COMPLETION_QUEUE_URL"],
+        message:
+          "SQS_CONFIRMATION_COMPLETION_QUEUE_URL is required when QUEUE_DRIVER is sqs.",
       });
     }
   });

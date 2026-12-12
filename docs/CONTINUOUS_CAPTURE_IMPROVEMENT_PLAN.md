@@ -2,6 +2,14 @@
 
 Date: 2026-09-19. Status: proposal; no application changes implemented.
 
+Implementation update, 2026-09-29: [P5.1 Tasks 1-3](roadmap/phase-5-capture-ai-discovery.md)
+implement an experimental local geometry/tracking pipeline and linked analysis
+crop under [ADR-0032](decisions/0032-experimental-cover-candidate-capture.md)
+and [ADR-0033](decisions/0033-audited-analysis-crops.md). The proposal
+below is the original research record, including its then-current implementation
+findings. [Task 4's per-device evaluation](CAPTURE_GATE_EVALUATION.md) and
+private AI comparison remain open; automatic capture defaults off.
+
 ## Recommendation
 
 Replace whole-scene stillness capture with an album-aware browser pipeline:

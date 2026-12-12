@@ -1,5 +1,11 @@
 name: Deploy production demo
 
+# FROZEN as of P4.3's production ownership cutover (2026-09-24):
+# infra/terraform/production's sole writer is now
+# https://github.com/jessig1/vinylhound-platform. This workflow is disabled
+# (gh workflow disable), and the production deploy role no longer trusts this
+# repository's OIDC subject. Kept for historical rollback reference only.
+
 on:
   workflow_dispatch:
     inputs:
@@ -72,6 +78,7 @@ jobs:
       - uses: aws-actions/configure-aws-credentials@cabfdba3510de1431bac9dba27511d97497fc100 # v5
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-duration-seconds: 14400
           aws-region: ${{ env.AWS_REGION }}
       - env: { BREAK_GLASS: "${{ inputs.break_glass }}" }
         run: bash scripts/aws/check-monthly-cost.sh 20 "$BREAK_GLASS"
@@ -130,12 +137,14 @@ jobs:
           secrets="$(terraform -chdir=infra/terraform/production output -json runtime_secret_arns)"
           secret_value() { aws secretsmanager get-secret-value --secret-id "$1" --query SecretString --output text; }
           database_url="$(secret_value "$(jq -r .database_url <<<"$secrets")")"
+          scan_database_url="$(secret_value "$(jq -r .scan_database_url <<<"$secrets")")"
+          core_database_url="$(secret_value "$(jq -r .core_database_url <<<"$secrets")")"
           clerk_secret="$(secret_value "$(jq -r .clerk_secret_key <<<"$secrets")")"
           clerk_public="$(secret_value "$(jq -r .clerk_publishable_key <<<"$secrets")")"
           openai_key="$(secret_value "$(jq -r .openai_api_key <<<"$secrets")")"
           discovery_secret="$(secret_value "$(jq -r .discovery_shared_secret <<<"$secrets")")"
           database_ca="$(terraform -chdir=infra/terraform/production output -raw database_ca_base64)"
-          for value in "$database_url" "$clerk_secret" "$clerk_public" "$openai_key" "$discovery_secret"; do echo "::add-mask::$value"; done
+          for value in "$database_url" "$scan_database_url" "$core_database_url" "$clerk_secret" "$clerk_public" "$openai_key" "$discovery_secret"; do echo "::add-mask::$value"; done
           kubectl -n vinylhound create configmap runtime \
             --from-literal=NODE_ENV=production --from-literal=APP_URL="$(jq -r .app_url <<<"$runtime")" \
             --from-literal=DATABASE_MAX_CONNECTIONS=5 --from-literal=DATABASE_CONNECT_TIMEOUT_MS=30000 \
@@ -145,6 +154,10 @@ jobs:
             --from-literal=AUTH_MODE=production --from-literal=NEXT_PUBLIC_AUTH_MODE=production \
             --from-literal=QUEUE_DRIVER=sqs --from-literal=SQS_QUEUE_URL="$(jq -r .scan_queue_url <<<"$runtime")" \
             --from-literal=SQS_DEAD_LETTER_QUEUE_URL="$(jq -r .scan_dlq_url <<<"$runtime")" \
+            --from-literal=SQS_CONFIRMATION_PROCESSING_QUEUE_URL="$(jq -r .confirmation_processing_queue_url <<<"$runtime")" \
+            --from-literal=SQS_CONFIRMATION_PROCESSING_DEAD_LETTER_QUEUE_URL="$(jq -r .confirmation_processing_dlq_url <<<"$runtime")" \
+            --from-literal=SQS_CONFIRMATION_COMPLETION_QUEUE_URL="$(jq -r .confirmation_completion_queue_url <<<"$runtime")" \
+            --from-literal=SQS_CONFIRMATION_COMPLETION_DEAD_LETTER_QUEUE_URL="$(jq -r .confirmation_completion_dlq_url <<<"$runtime")" \
             --from-literal=SQS_MAX_RECEIVE_COUNT=5 --from-literal=SQS_VISIBILITY_TIMEOUT_SECONDS=180 \
             --from-literal=OPENAI_VISION_MODEL=gpt-5.6-sol --from-literal=OPENAI_IMAGE_DETAIL=high --from-literal=OPENAI_TIMEOUT_MS=120000 \
             --from-literal=OUTBOX_POLL_INTERVAL_MS=1000 --from-literal=ANALYSIS_CONCURRENCY=1 \
@@ -156,8 +169,8 @@ jobs:
             --from-literal=DISCOVERY_SERVICE_URL=http://discovery:4001 \
             --from-literal=DISCOVERY_SERVICE_PORT=4001 \
             --dry-run=client -o yaml | kubectl apply -f -
-          kubectl -n vinylhound create secret generic web-secrets --from-literal=DATABASE_URL="$database_url" --from-literal=CLERK_SECRET_KEY="$clerk_secret" --from-literal=NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY="$clerk_public" --from-literal=DISCOVERY_SERVICE_SHARED_SECRET="$discovery_secret" --dry-run=client -o yaml | kubectl apply -f -
-          kubectl -n vinylhound create secret generic worker-secrets --from-literal=DATABASE_URL="$database_url" --from-literal=OPENAI_API_KEY="$openai_key" --dry-run=client -o yaml | kubectl apply -f -
+          kubectl -n vinylhound create secret generic web-secrets --from-literal=DATABASE_URL="$database_url" --from-literal=SCAN_DATABASE_URL="$scan_database_url" --from-literal=CORE_DATABASE_URL="$core_database_url" --from-literal=CLERK_SECRET_KEY="$clerk_secret" --from-literal=NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY="$clerk_public" --from-literal=DISCOVERY_SERVICE_SHARED_SECRET="$discovery_secret" --dry-run=client -o yaml | kubectl apply -f -
+          kubectl -n vinylhound create secret generic worker-secrets --from-literal=DATABASE_URL="$database_url" --from-literal=SCAN_DATABASE_URL="$scan_database_url" --from-literal=CORE_DATABASE_URL="$core_database_url" --from-literal=OPENAI_API_KEY="$openai_key" --dry-run=client -o yaml | kubectl apply -f -
           kubectl -n vinylhound create secret generic discovery-secrets --from-literal=DISCOVERY_SERVICE_SHARED_SECRET="$discovery_secret" --dry-run=client -o yaml | kubectl apply -f -
       - name: Migrate database
         id: migrate
@@ -185,6 +198,37 @@ jobs:
           kubectl -n vinylhound rollout status deployment/web --timeout=10m
           kubectl -n vinylhound rollout status deployment/worker --timeout=10m
           kubectl -n vinylhound rollout status deployment/discovery --timeout=10m
+      - name: Wait for ALB target health
+        # Issue #8: kubectl rollout status only confirms pods pass their own
+        # in-cluster readiness probe, not that the ALB target group has
+        # registered and health-checked them -- a real production run hit a
+        # persistent CloudFront 504 with no diagnostic step in between to
+        # tell registration-delay/health-check-mismatch/security-group/
+        # routing candidates apart. Polls real target health directly and
+        # prints Kubernetes Service endpoints alongside it before the smoke
+        # test, so a failure here has real data instead of another blind
+        # retry.
+        run: |
+          target_group_arn="$(terraform -chdir=infra/terraform/production output -raw web_target_group_arn)"
+          for attempt in {1..18}; do
+            healthy_count="$(aws elbv2 describe-target-health --target-group-arn "$target_group_arn" --query "length(TargetHealthDescriptions[?TargetHealth.State=='healthy'])" --output text)"
+            if [[ "$healthy_count" -gt 0 ]]; then
+              echo "ALB target group has ${healthy_count} healthy target(s)."
+              aws elbv2 describe-target-health --target-group-arn "$target_group_arn"
+              exit 0
+            fi
+            echo "Waiting for a healthy ALB target (attempt ${attempt}/18)..."
+            aws elbv2 describe-target-health --target-group-arn "$target_group_arn"
+            sleep 10
+          done
+          echo "::error title=No healthy ALB target::No target in ${target_group_arn} became healthy within the wait window." >&2
+          echo "--- aws elbv2 describe-target-health (final) ---"
+          aws elbv2 describe-target-health --target-group-arn "$target_group_arn"
+          echo "--- kubectl get endpoints -n vinylhound web ---"
+          kubectl get endpoints -n vinylhound web -o wide
+          echo "--- kubectl get pods -n vinylhound -o wide ---"
+          kubectl get pods -n vinylhound -o wide
+          exit 1
       - name: Smoke test CloudFront path
         run: |
           url="$(terraform -chdir=infra/terraform/production output -raw application_url)"
