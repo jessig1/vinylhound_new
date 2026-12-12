@@ -1,30 +1,32 @@
 import { CancelScanResponseSchema } from "@vinylhound/contracts";
 import { cancelScan } from "@vinylhound/database";
 
+import { requireUserId } from "@/server/auth";
 import { getServerContext } from "@/server/context";
 import {
-  createRequestId,
-  errorResponse,
   jsonResponse,
   parseUuid,
   requireIdempotencyKey,
+  withRoute,
 } from "@/server/http";
 
 export const runtime = "nodejs";
 
-export async function POST(
-  request: Request,
-  route: { params: Promise<{ scanId: string }> },
-) {
-  const requestId = createRequestId();
-  try {
+export const POST = withRoute(
+  "scans.cancel",
+  async (
+    request,
+    { requestId },
+    route: { params: Promise<{ scanId: string }> },
+  ) => {
     const { scanId: rawScanId } = await route.params;
     const scanId = parseUuid(rawScanId, "scanId");
     requireIdempotencyKey(request);
     const context = getServerContext();
+    const userId = await requireUserId(context);
 
-    const result = await cancelScan(context.database.db, {
-      userId: context.config.DEVELOPMENT_USER_ID,
+    const result = await cancelScan(context.database.scan, {
+      userId,
       scanId,
     });
     const response = CancelScanResponseSchema.parse({
@@ -33,7 +35,5 @@ export async function POST(
     });
 
     return jsonResponse(response, 200, requestId);
-  } catch (error) {
-    return errorResponse(error, requestId);
-  }
-}
+  },
+);

@@ -4,7 +4,7 @@ import {
   ScanCandidateResultSchema,
   ScanStatusSchema,
   UsageCostSummarySchema,
-} from "./scan.js";
+} from "./scan.ts";
 
 export const MAX_SCANS_PER_BATCH = 20;
 
@@ -23,6 +23,7 @@ export const BatchScanSummarySchema = z
     status: ScanStatusSchema,
     createdAt: z.string().datetime(),
     completedAt: z.string().datetime().nullable(),
+    thumbnailImageId: z.string().uuid().nullable(),
     topCandidate: ScanCandidateResultSchema.nullable(),
   })
   .strict();

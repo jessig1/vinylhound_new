@@ -1,39 +1,43 @@
 "use client";
 
+import { useUser } from "@clerk/nextjs";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
-import { useEffect, useState } from "react";
 
+import { isProductionAuth } from "./auth-mode";
 import { BrandMark, Icon, type IconName } from "./ui";
 
 const navigation: { href: string; label: string; icon: IconName }[] = [
   { href: "/dashboard", label: "Home", icon: "home" },
   { href: "/collection", label: "Collection", icon: "collection" },
   { href: "/wishlist", label: "Wishlist", icon: "heart" },
+  { href: "/favorites", label: "Favorites", icon: "star" },
+  { href: "/playlists", label: "Playlists", icon: "playlist" },
+  { href: "/discover", label: "Discover", icon: "search" },
 ];
 
-type Session = { name: string; email: string };
+function useDisplayName() {
+  const clerkUser = isProductionAuth ? useClerkDisplayName() : null;
+  return clerkUser ?? "Development user";
+}
 
-export function DashboardShell({ children }: { children: ReactNode }) {
+function useClerkDisplayName() {
+  const { user } = useUser();
+  return user?.fullName ?? user?.username ?? null;
+}
+
+export function DashboardShell({
+  children,
+  collectionCount,
+  wishlistCount,
+}: {
+  children: ReactNode;
+  collectionCount: number;
+  wishlistCount: number;
+}) {
   const pathname = usePathname();
-  const [session, setSession] = useState<Session>({
-    name: "Alex Morgan",
-    email: "collector@example.com",
-  });
-
-  useEffect(() => {
-    const saved = window.localStorage.getItem("vinylhound-demo-session");
-    if (!saved) return;
-
-    try {
-      setSession(JSON.parse(saved) as Session);
-    } catch {
-      window.localStorage.removeItem("vinylhound-demo-session");
-    }
-  }, []);
-
-  const displayName = toDisplayName(session.name);
+  const displayName = toDisplayName(useDisplayName());
   const initials = displayName
     .split(" ")
     .map((part) => part[0])
@@ -43,6 +47,9 @@ export function DashboardShell({ children }: { children: ReactNode }) {
 
   return (
     <div className="app-shell">
+      <a className="skip-link" href="#main-content">
+        Skip to content
+      </a>
       <aside className="sidebar">
         <Link className="sidebar__brand" href="/dashboard">
           <BrandMark compact />
@@ -63,17 +70,25 @@ export function DashboardShell({ children }: { children: ReactNode }) {
         <nav className="sidebar__nav" aria-label="Main navigation">
           <p>Library</p>
           {navigation.map((item) => {
-            const active = pathname === item.href;
+            const active =
+              pathname === item.href ||
+              (item.href === "/playlists" &&
+                pathname.startsWith("/playlists/"));
             return (
               <Link
                 className={active ? "is-active" : ""}
                 href={item.href}
+                aria-current={active ? "page" : undefined}
                 key={item.href}
               >
                 <Icon name={item.icon} size={20} />
                 <span>{item.label}</span>
-                {item.label === "Collection" ? <small>48</small> : null}
-                {item.label === "Wishlist" ? <small>12</small> : null}
+                {item.label === "Collection" ? (
+                  <small>{collectionCount}</small>
+                ) : null}
+                {item.label === "Wishlist" ? (
+                  <small>{wishlistCount}</small>
+                ) : null}
               </Link>
             );
           })}
@@ -104,12 +119,15 @@ export function DashboardShell({ children }: { children: ReactNode }) {
         </Link>
       </header>
 
-      <div className="app-content">{children}</div>
+      <div className="app-content" id="main-content" tabIndex={-1}>
+        {children}
+      </div>
 
       <nav className="mobile-nav" aria-label="Mobile navigation">
         <Link
           className={pathname === "/dashboard" ? "is-active" : ""}
           href="/dashboard"
+          aria-current={pathname === "/dashboard" ? "page" : undefined}
         >
           <Icon name="home" />
           <span>Home</span>
@@ -117,14 +135,24 @@ export function DashboardShell({ children }: { children: ReactNode }) {
         <Link
           className={pathname === "/collection" ? "is-active" : ""}
           href="/collection"
+          aria-current={pathname === "/collection" ? "page" : undefined}
         >
           <Icon name="collection" />
           <span>Collection</span>
         </Link>
         <Link
+          className={pathname === "/discover" ? "is-active" : ""}
+          href="/discover"
+          aria-current={pathname === "/discover" ? "page" : undefined}
+        >
+          <Icon name="search" />
+          <span>Discover</span>
+        </Link>
+        <Link
           className="mobile-nav__scan"
           href="/scan"
           aria-label="Scan a record"
+          aria-current={pathname === "/scan" ? "page" : undefined}
         >
           <span>
             <Icon name="camera" size={23} />
@@ -134,6 +162,7 @@ export function DashboardShell({ children }: { children: ReactNode }) {
         <Link
           className={pathname === "/wishlist" ? "is-active" : ""}
           href="/wishlist"
+          aria-current={pathname === "/wishlist" ? "page" : undefined}
         >
           <Icon name="heart" />
           <span>Wishlist</span>
@@ -141,6 +170,7 @@ export function DashboardShell({ children }: { children: ReactNode }) {
         <Link
           className={pathname === "/account" ? "is-active" : ""}
           href="/account"
+          aria-current={pathname.startsWith("/account") ? "page" : undefined}
         >
           <Icon name="account" />
           <span>Account</span>

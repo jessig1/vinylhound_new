@@ -4,6 +4,8 @@ node_modules/
 # Build output
 .next/
 .next-e2e/
+.next-bench/
+.next-concurrency/
 dist/
 coverage/
 *.tsbuildinfo
@@ -12,10 +14,12 @@ coverage/
 .env
 .env.*
 !.env.example
+certificates/
 
 # Local data
 .data/
 tmp/
+/aws/
 
 # Logs
 *.log
@@ -31,3 +35,4 @@ Thumbs.db
 # Test artifacts
 playwright-report/
 test-results/
+apps/env

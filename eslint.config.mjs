@@ -7,6 +7,8 @@ export default tseslint.config(
     ignores: [
       "**/.next/**",
       "**/.next-e2e/**",
+      "**/.next-bench/**",
+      "**/.next-concurrency/**",
       "**/coverage/**",
       "**/dist/**",
       "**/node_modules/**",

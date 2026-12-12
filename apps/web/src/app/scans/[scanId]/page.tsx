@@ -3,13 +3,14 @@
 import type { FormEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 
 import {
   CancelScanResponseSchema,
   ConfirmScanRequestSchema,
   ConfirmScanResponseSchema,
   GetScanResponseSchema,
+  parseResponse,
   RetryScanResponseSchema,
   SearchCatalogReleasesResponseSchema,
   type CatalogReference,
@@ -18,6 +19,7 @@ import {
   type ScanCandidateResult,
 } from "@vinylhound/contracts";
 
+import { createUuid } from "../../../browser/uuid";
 import { Icon } from "../../ui";
 
 type Draft = {
@@ -62,10 +64,18 @@ const emptyDraft: Draft = {
   acquiredAt: "",
 };
 
+// P4.2 Task 4: how long a confirmation may sit `pending` before the UI
+// offers a manual retry. A UX choice, not a formal SLA -- Task 5 owns
+// setting the pipeline's actual confirmation-to-library latency target.
+const CONFIRMATION_STALE_AFTER_MS = 20_000;
+
 export default function ScanResultPage() {
   const { scanId } = useParams<{ scanId: string }>();
-  const confirmationKey = useRef(`confirm-${crypto.randomUUID()}`);
+  const startManually = useSearchParams().get("manual") === "1";
+  const confirmationKey = useRef(`confirm-${createUuid()}`);
   const draftInitialized = useRef(false);
+  const artistInput = useRef<HTMLInputElement>(null);
+  const successHeading = useRef<HTMLHeadingElement>(null);
   const [scan, setScan] = useState<GetScanResponse | null>(null);
   const [selectedCandidateId, setSelectedCandidateId] = useState<
     string | null | undefined
@@ -83,6 +93,19 @@ export default function ScanResultPage() {
   >([]);
   const [catalogPending, setCatalogPending] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [catalogSearched, setCatalogSearched] = useState(false);
+  const [pollVersion, setPollVersion] = useState(0);
+  // P4.2 Task 3: a pending confirmation also has confirmedAt set (the
+  // moment the user submitted it), so success-focus must wait for the
+  // completion projection, not just a confirmation existing.
+  const completedAt =
+    scan?.confirmation?.status === "completed"
+      ? scan.confirmation.confirmedAt
+      : undefined;
+
+  useEffect(() => {
+    if (completedAt) successHeading.current?.focus();
+  }, [completedAt]);
 
   useEffect(() => {
     let cancelled = false;
@@ -101,17 +124,33 @@ export default function ScanResultPage() {
             body.error?.message ?? "The scan could not be loaded.",
           );
         }
-        const nextScan = GetScanResponseSchema.parse(body);
+        const nextScan = parseResponse(GetScanResponseSchema, body);
         if (cancelled) return;
         setScan(nextScan);
         setLoadingError(null);
-        if (!draftInitialized.current) {
+        if (
+          !draftInitialized.current &&
+          nextScan.status !== "queued" &&
+          nextScan.status !== "processing"
+        ) {
           const first = nextScan.candidates[0];
-          setDraft(first ? draftFromCandidate(first) : emptyDraft);
-          setSelectedCandidateId(first?.id ?? null);
+          setDraft(
+            startManually
+              ? emptyDraft
+              : first
+                ? draftFromCandidate(first)
+                : emptyDraft,
+          );
+          setSelectedCandidateId(startManually ? null : (first?.id ?? null));
           draftInitialized.current = true;
         }
-        if (nextScan.status === "queued" || nextScan.status === "processing") {
+        if (
+          nextScan.status === "queued" ||
+          nextScan.status === "processing" ||
+          // P4.2 Task 3: keep polling until the completion projection lands
+          // -- the UI must never report a completed save before it arrives.
+          nextScan.confirmation?.status === "pending"
+        ) {
           timer = setTimeout(poll, 2_000);
         }
       } catch (caught) {
@@ -130,7 +169,13 @@ export default function ScanResultPage() {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [scanId]);
+  }, [scanId, pollVersion, startManually]);
+
+  useEffect(() => {
+    if (startManually && draftInitialized.current) {
+      artistInput.current?.focus();
+    }
+  }, [startManually, scan?.status]);
 
   function selectCandidate(candidate: ScanCandidateResult) {
     setSelectedCandidateId(candidate.id);
@@ -142,6 +187,7 @@ export default function ScanResultPage() {
     setSubmitError(null);
     setCatalogReference(null);
     setCatalogResults([]);
+    setCatalogSearched(false);
   }
 
   function enterManually() {
@@ -154,6 +200,8 @@ export default function ScanResultPage() {
     setSubmitError(null);
     setCatalogReference(null);
     setCatalogResults([]);
+    setCatalogSearched(false);
+    artistInput.current?.focus();
   }
 
   function editDraft(patch: Partial<Draft>, preserveCatalog = false) {
@@ -164,6 +212,8 @@ export default function ScanResultPage() {
   async function searchCatalog() {
     if (!draft.artist.trim() || !draft.title.trim() || catalogPending) return;
     setCatalogPending(true);
+    setCatalogSearched(false);
+    setCatalogResults([]);
     setCatalogError(null);
     try {
       const query = new URLSearchParams({
@@ -178,8 +228,9 @@ export default function ScanResultPage() {
         throw new Error(body.error?.message ?? "Catalog search failed.");
       }
       setCatalogResults(
-        SearchCatalogReleasesResponseSchema.parse(body).results,
+        parseResponse(SearchCatalogReleasesResponseSchema, body).results,
       );
+      setCatalogSearched(true);
     } catch (caught) {
       setCatalogError(
         caught instanceof Error ? caught.message : "Catalog search failed.",
@@ -260,16 +311,22 @@ export default function ScanResultPage() {
           body.error?.message ?? "The confirmation could not be saved.",
         );
       }
-      const saved = ConfirmScanResponseSchema.parse(body);
+      const saved = parseResponse(ConfirmScanResponseSchema, body);
       setScan({
         ...scan,
         confirmation: {
           selectedCandidateId: saved.selectedCandidateId,
           release: saved.release,
           libraryItem: saved.libraryItem,
+          status: saved.status,
           confirmedAt: saved.confirmedAt,
+          completedAt: saved.completedAt,
         },
       });
+      // P4.2 Task 3: the response no longer carries the finished library
+      // reference synchronously -- restart the poll loop (already used by
+      // `retry()`) so it keeps checking until the projection completes.
+      setPollVersion((current) => current + 1);
     } catch (caught) {
       setSubmitError(
         caught instanceof Error
@@ -288,7 +345,7 @@ export default function ScanResultPage() {
     try {
       const response = await fetch(`/api/v1/scans/${scan.scanId}/retry`, {
         method: "POST",
-        headers: { "idempotency-key": `retry-${crypto.randomUUID()}` },
+        headers: { "idempotency-key": `retry-${createUuid()}` },
       });
       const body = (await response.json()) as {
         error?: { message?: string };
@@ -298,9 +355,10 @@ export default function ScanResultPage() {
           body.error?.message ?? "The retry could not be started.",
         );
       }
-      RetryScanResponseSchema.parse(body);
+      parseResponse(RetryScanResponseSchema, body);
       draftInitialized.current = false;
       setScan({ ...scan, status: "queued", attempt: null, candidates: [] });
+      setPollVersion((current) => current + 1);
     } catch (caught) {
       setActionError(
         caught instanceof Error
@@ -319,7 +377,7 @@ export default function ScanResultPage() {
     try {
       const response = await fetch(`/api/v1/scans/${scan.scanId}/cancel`, {
         method: "POST",
-        headers: { "idempotency-key": `cancel-${crypto.randomUUID()}` },
+        headers: { "idempotency-key": `cancel-${createUuid()}` },
       });
       const body = (await response.json()) as {
         error?: { message?: string };
@@ -329,13 +387,64 @@ export default function ScanResultPage() {
           body.error?.message ?? "The scan could not be canceled.",
         );
       }
-      CancelScanResponseSchema.parse(body);
+      parseResponse(CancelScanResponseSchema, body);
       setScan({ ...scan, status: "canceled" });
     } catch (caught) {
       setActionError(
         caught instanceof Error
           ? caught.message
           : "The scan could not be canceled.",
+      );
+    } finally {
+      setActionPending(false);
+    }
+  }
+
+  // P4.2 Task 4 (ADR-0028 amendment): a confirmation stuck `pending` past a
+  // UX threshold gets a manual retry, safe to click any number of times --
+  // `reconcileScanConfirmation` (the endpoint this calls) is fully
+  // idempotent, so retrying while the background pipeline is still quietly
+  // working never duplicates anything.
+  async function retryConfirmation() {
+    if (!scan || actionPending) return;
+    setActionError(null);
+    setActionPending(true);
+    try {
+      const response = await fetch(
+        `/api/v1/scans/${scan.scanId}/confirm/retry`,
+        {
+          method: "POST",
+          headers: {
+            "idempotency-key": `confirm-retry-${createUuid()}`,
+          },
+        },
+      );
+      const body = (await response.json()) as {
+        error?: { message?: string };
+      };
+      if (!response.ok) {
+        throw new Error(
+          body.error?.message ?? "The confirmation could not be retried.",
+        );
+      }
+      const saved = parseResponse(ConfirmScanResponseSchema, body);
+      setScan({
+        ...scan,
+        confirmation: {
+          selectedCandidateId: saved.selectedCandidateId,
+          release: saved.release,
+          libraryItem: saved.libraryItem,
+          status: saved.status,
+          confirmedAt: saved.confirmedAt,
+          completedAt: saved.completedAt,
+        },
+      });
+      setPollVersion((current) => current + 1);
+    } catch (caught) {
+      setActionError(
+        caught instanceof Error
+          ? caught.message
+          : "The confirmation could not be retried.",
       );
     } finally {
       setActionPending(false);
@@ -354,8 +463,50 @@ export default function ScanResultPage() {
   }
   if (!scan) return null;
 
-  if (scan.confirmation) {
+  if (scan.confirmation?.status === "pending") {
+    // P4.2 Task 4 (ADR-0028 amendment): the reviewed confirmation was
+    // recorded, but the async pipeline hasn't projected a completed library
+    // reference yet -- the poll loop above keeps checking, re-rendering
+    // (and so re-evaluating staleness) every 2 seconds while pending. Past
+    // a UX threshold (not a formal latency target -- Task 5 owns that),
+    // offer a manual retry: `reconcileScanConfirmation` is idempotent, so
+    // clicking it while the pipeline is still quietly working is harmless.
+    const pendingForMs =
+      Date.now() - new Date(scan.confirmation.confirmedAt).getTime();
+    const isStale = pendingForMs > CONFIRMATION_STALE_AFTER_MS;
+    return (
+      <LoadingState
+        kicker="Saving your confirmation"
+        title={
+          isStale
+            ? "This is taking longer than usual."
+            : "Saving your confirmation…"
+        }
+        message={
+          isStale
+            ? "You can wait, or retry now -- it's safe to retry even if the save is still finishing on its own."
+            : "This finishes in the background. You can leave this page and return from the same link."
+        }
+        error={actionError ?? loadingError}
+        secondaryAction={
+          isStale
+            ? {
+                label: actionPending ? "Retrying…" : "Retry now",
+                onClick: retryConfirmation,
+                disabled: actionPending,
+              }
+            : undefined
+        }
+        batchId={scan.batchId}
+      />
+    );
+  }
+
+  if (scan.confirmation?.status === "completed") {
     const confirmation = scan.confirmation;
+    if (!confirmation.release || !confirmation.libraryItem) {
+      throw new Error("A completed confirmation is missing its release.");
+    }
     return (
       <main className="content-page scan-result-page">
         <section className="result-success-card">
@@ -363,15 +514,13 @@ export default function ScanResultPage() {
             <Icon name="check" size={28} />
           </span>
           <p className="section-kicker">Saved</p>
-          <h1>{confirmation.release.title}</h1>
+          <h1 ref={successHeading} tabIndex={-1}>
+            {confirmation.release.title}
+          </h1>
           <p className="result-artist">{confirmation.release.artist}</p>
           <p>
-            Added to your {confirmation.libraryItem.list}.
-            {confirmation.libraryItem.copy
-              ? " This physical copy is tracked separately from the release."
-              : ""}{" "}
-            The reviewed details, selected candidate, and model audit trail
-            remain linked to this scan.
+            Added to your {confirmation.libraryItem.list}. You can find it there
+            whenever you need it.
           </p>
           <div className="button-row">
             <Link
@@ -398,7 +547,7 @@ export default function ScanResultPage() {
             : "Reading the cover…"
         }
         message={`Analyzing ${scan.images.length} labeled ${scan.images.length === 1 ? "view" : "views"}. You can leave this page and return from the same link.`}
-        error={actionError}
+        error={actionError ?? loadingError}
         secondaryAction={{
           label: actionPending ? "Canceling…" : "Cancel scan",
           onClick: cancel,
@@ -529,6 +678,7 @@ export default function ScanResultPage() {
                     selectedCandidateId === candidate.id ? " is-selected" : ""
                   }`}
                   key={candidate.id}
+                  aria-pressed={selectedCandidateId === candidate.id}
                   onClick={() => selectCandidate(candidate)}
                   type="button"
                 >
@@ -543,6 +693,12 @@ export default function ScanResultPage() {
                     </small>
                   </span>
                   <span className="candidate-card__confidence">
+                    {selectedCandidateId === candidate.id ? (
+                      <span>
+                        Selected
+                        <br />
+                      </span>
+                    ) : null}
                     {Math.round(candidate.confidence * 100)}%
                   </span>
                 </button>
@@ -551,8 +707,7 @@ export default function ScanResultPage() {
           ) : (
             <p className="empty-candidate-copy">
               The image did not produce a reliable candidate. You can still
-              enter the album details yourself and keep the scan&apos;s audit
-              trail.
+              enter the artist and album title yourself below.
             </p>
           )}
 
@@ -577,9 +732,22 @@ export default function ScanResultPage() {
               onClick={searchCatalog}
               type="button"
             >
-              {catalogPending ? "Searchingâ€¦" : "Search MusicBrainz"}
+              {catalogPending ? "Searching…" : "Search MusicBrainz"}
             </button>
           </div>
+          <p className="field-help">
+            Check the artist and album title, then choose where to save. All
+            other details are optional.
+          </p>
+          <p className="field-help" role="status">
+            {catalogPending
+              ? "Searching the catalog…"
+              : catalogSearched
+                ? catalogResults.length
+                  ? `${catalogResults.length} catalog releases found. Check the edition before selecting one.`
+                  : "No catalog releases found. You can edit the artist or title and search again, or save the details below."
+                : ""}
+          </p>
           {catalogError ? (
             <p className="form-error" role="alert">
               {catalogError}
@@ -589,13 +757,17 @@ export default function ScanResultPage() {
             <div className="candidate-list" aria-label="Catalog releases">
               {catalogResults.map((candidate) => (
                 <button
-                  className={`candidate-card${
+                  className={`candidate-card candidate-card--catalog${
                     catalogReference?.releaseId ===
                     candidate.reference.releaseId
                       ? " is-selected"
                       : ""
                   }`}
                   key={candidate.reference.releaseId}
+                  aria-pressed={
+                    catalogReference?.releaseId ===
+                    candidate.reference.releaseId
+                  }
                   onClick={() => selectCatalogRelease(candidate)}
                   type="button"
                 >
@@ -608,7 +780,7 @@ export default function ScanResultPage() {
                         candidate.country,
                       ]
                         .filter(Boolean)
-                        .join(" Â· ")}
+                        .join(" · ")}
                     </small>
                   </span>
                   <span className="candidate-card__confidence">
@@ -622,6 +794,7 @@ export default function ScanResultPage() {
             <label className="field field--wide">
               <span>Artist</span>
               <input
+                ref={artistInput}
                 onChange={(event) => editDraft({ artist: event.target.value })}
                 required
                 value={draft.artist}
@@ -747,56 +920,59 @@ export default function ScanResultPage() {
           </fieldset>
 
           {draft.list === "collection" ? (
-            <div className="review-fields">
-              <label className="field">
-                <span>Media condition</span>
-                <ConditionSelect
-                  onChange={(value) =>
-                    editDraft({ mediaCondition: value }, true)
-                  }
-                  value={draft.mediaCondition}
-                />
-              </label>
-              <label className="field">
-                <span>Sleeve condition</span>
-                <ConditionSelect
-                  onChange={(value) =>
-                    editDraft({ sleeveCondition: value }, true)
-                  }
-                  value={draft.sleeveCondition}
-                />
-              </label>
-              <label className="field">
-                <span>Storage location</span>
-                <input
-                  onChange={(event) =>
-                    editDraft({ location: event.target.value }, true)
-                  }
-                  value={draft.location}
-                />
-              </label>
-              <label className="field">
-                <span>Acquired on</span>
-                <input
-                  onChange={(event) =>
-                    editDraft({ acquiredAt: event.target.value }, true)
-                  }
-                  type="date"
-                  value={draft.acquiredAt}
-                />
-              </label>
-              <label className="field field--wide">
-                <span>Copy notes</span>
-                <textarea
-                  maxLength={2_000}
-                  onChange={(event) =>
-                    editDraft({ copyNotes: event.target.value }, true)
-                  }
-                  rows={2}
-                  value={draft.copyNotes}
-                />
-              </label>
-            </div>
+            <details className="optional-details">
+              <summary>Copy details (optional)</summary>
+              <div className="review-fields">
+                <label className="field">
+                  <span>Media condition</span>
+                  <ConditionSelect
+                    onChange={(value) =>
+                      editDraft({ mediaCondition: value }, true)
+                    }
+                    value={draft.mediaCondition}
+                  />
+                </label>
+                <label className="field">
+                  <span>Sleeve condition</span>
+                  <ConditionSelect
+                    onChange={(value) =>
+                      editDraft({ sleeveCondition: value }, true)
+                    }
+                    value={draft.sleeveCondition}
+                  />
+                </label>
+                <label className="field">
+                  <span>Storage location</span>
+                  <input
+                    onChange={(event) =>
+                      editDraft({ location: event.target.value }, true)
+                    }
+                    value={draft.location}
+                  />
+                </label>
+                <label className="field">
+                  <span>Acquired on</span>
+                  <input
+                    onChange={(event) =>
+                      editDraft({ acquiredAt: event.target.value }, true)
+                    }
+                    type="date"
+                    value={draft.acquiredAt}
+                  />
+                </label>
+                <label className="field field--wide">
+                  <span>Copy notes</span>
+                  <textarea
+                    maxLength={2_000}
+                    onChange={(event) =>
+                      editDraft({ copyNotes: event.target.value }, true)
+                    }
+                    rows={2}
+                    value={draft.copyNotes}
+                  />
+                </label>
+              </div>
+            </details>
           ) : null}
 
           <label className="field field--wide">
@@ -907,12 +1083,14 @@ type SecondaryAction = {
 };
 
 function LoadingState({
+  kicker = "Scan in progress",
   title,
   message = "Fetching the latest status…",
   error,
   secondaryAction,
   batchId,
 }: {
+  kicker?: string;
   title: string;
   message?: string;
   error?: string | null;
@@ -923,7 +1101,7 @@ function LoadingState({
     <main className="content-page scan-result-page">
       <section className="scan-state-card" aria-live="polite">
         <span className="scan-spinner" />
-        <p className="section-kicker">Scan in progress</p>
+        <p className="section-kicker">{kicker}</p>
         <h1>{title}</h1>
         <p>{message}</p>
         {error ? (

@@ -1,33 +1,43 @@
 import { randomUUID } from "node:crypto";
 
-import { and, asc, count, desc, eq, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, sql } from "drizzle-orm";
 
 import {
   ANALYZE_SCAN_JOB,
+  ANALYZE_SCAN_JOB_CONTRACT,
   AnalyzeScanJobSchema,
   RETRYABLE_SCAN_STATUSES,
   MAX_SCANS_PER_BATCH,
-  type AnalyzeScanJob,
   type ImageMimeType,
+  type CropProvenance,
   type ImageViewType,
   type IngestionSource,
+  type QuotaHeadroomReason,
 } from "@vinylhound/contracts";
+import { estimateTokenUsageCostUsd } from "@vinylhound/domain";
 
-import type { Database } from "./database.js";
+import type { ScanDatabase } from "./database.ts";
 import {
+  accountDeletions,
   batches,
   imageAssets,
   outboxMessages,
   scanAttempts,
+  scanConfirmations,
   scans,
-  users,
-} from "./schema.js";
+} from "./schema.ts";
 
 export type DatabaseCommandErrorCode =
+  | "account_deleting"
   | "batch_scan_limit"
   | "conflict"
+  | "invalid_cursor"
   | "invalid_state"
+  | "library_copy_limit"
   | "not_found"
+  | "playlist_entry_limit"
+  | "playlist_limit"
+  | "quota_exceeded"
   | "scan_image_limit";
 
 export class DatabaseCommandError extends Error {
@@ -40,11 +50,7 @@ export class DatabaseCommandError extends Error {
   }
 }
 
-export async function ensureDevelopmentUser(db: Database, userId: string) {
-  await db.insert(users).values({ id: userId }).onConflictDoNothing();
-}
-
-export type ImageObjectVariant = "original" | "analysis" | "thumbnail";
+export type ImageObjectVariant = "original" | "crop" | "analysis" | "thumbnail";
 
 export function deriveImageObjectKey(
   input: { userId: string; scanId: string; imageId: string },
@@ -54,15 +60,40 @@ export function deriveImageObjectKey(
 }
 
 export async function createOrGetScan(
-  db: Database,
+  db: ScanDatabase,
   input: {
     userId: string;
     source: IngestionSource;
     idempotencyKey: string;
     batchId?: string;
+    // Advisory only: an early, unlocked headroom check so a scan that has
+    // no realistic chance of being admitted fails before the client spends
+    // time uploading and normalizing an image, rather than only at submit.
+    // The transactional check inside submitScan/retryScan remains the sole
+    // authority; this can both false-pass and false-block under concurrency.
+    quotaLimits?: ScanQuotaLimits;
   },
 ) {
   return db.transaction(async (transaction) => {
+    // P4.2 Task 7 (ADR-0030): before the FK from scans.user_id into
+    // core.users existed, dropping it (migration 022) also removed an
+    // incidental protection -- a new scan row for a user mid-deletion used
+    // to need a FOR KEY SHARE lock on that user's row to satisfy the FK,
+    // which blocked behind deleteAccount's own FOR UPDATE lock and then
+    // failed once the row was gone. That is gone now that user_id is a
+    // plain attribute, so this checks the same scan-local tombstone
+    // confirmScan already checks (confirmation-repository.ts), refusing a
+    // brand new scan for an account whose deletion has been requested.
+    const deletionFlag = await transaction.query.accountDeletions.findFirst({
+      where: eq(accountDeletions.userId, input.userId),
+    });
+    if (deletionFlag) {
+      throw new DatabaseCommandError(
+        "account_deleting",
+        "This account is being deleted and can no longer create scans.",
+      );
+    }
+
     if (input.batchId) {
       const [batch] = await transaction
         .select({ id: batches.id })
@@ -102,6 +133,20 @@ export async function createOrGetScan(
         throw new DatabaseCommandError(
           "batch_scan_limit",
           `A batch cannot contain more than ${MAX_SCANS_PER_BATCH} scans.`,
+        );
+      }
+    }
+
+    if (input.quotaLimits) {
+      const headroom = await computeQuotaHeadroom(transaction, {
+        userId: input.userId,
+        limits: input.quotaLimits,
+        now: new Date(),
+      });
+      if (!headroom.admissible) {
+        throw new DatabaseCommandError(
+          "quota_exceeded",
+          quotaHeadroomBlockedMessage(headroom.blockedBy),
         );
       }
     }
@@ -159,11 +204,12 @@ export interface CreateImageUploadInput {
   mimeType: ImageMimeType;
   sizeBytes: number;
   checksumSha256: string;
+  crop?: CropProvenance;
   maxImages: number;
 }
 
 export async function createOrGetImageUpload(
-  db: Database,
+  db: ScanDatabase,
   input: CreateImageUploadInput,
 ) {
   return db.transaction(async (transaction) => {
@@ -197,7 +243,8 @@ export async function createOrGetImageUpload(
         existing.viewType !== viewType ||
         existing.mimeType !== input.mimeType ||
         existing.sizeBytes !== input.sizeBytes ||
-        existing.checksumSha256 !== input.checksumSha256
+        existing.checksumSha256 !== input.checksumSha256 ||
+        !sameCropProvenance(existing.cropProvenance, input.crop ?? null)
       ) {
         throw new DatabaseCommandError(
           "conflict",
@@ -235,6 +282,7 @@ export async function createOrGetImageUpload(
         mimeType: input.mimeType,
         sizeBytes: input.sizeBytes,
         checksumSha256: input.checksumSha256,
+        cropProvenance: input.crop ?? null,
       })
       .returning();
 
@@ -242,8 +290,31 @@ export async function createOrGetImageUpload(
   });
 }
 
+function sameCropProvenance(
+  left: CropProvenance | null,
+  right: CropProvenance | null,
+) {
+  if (!left || !right) return left === right;
+  return (
+    left.mimeType === right.mimeType &&
+    left.sizeBytes === right.sizeBytes &&
+    left.checksumSha256 === right.checksumSha256 &&
+    left.width === right.width &&
+    left.height === right.height &&
+    left.sourceWidth === right.sourceWidth &&
+    left.sourceHeight === right.sourceHeight &&
+    left.transformVersion === right.transformVersion &&
+    left.capturedAt === right.capturedAt &&
+    left.corners.every(
+      (point, index) =>
+        point.x === right.corners[index]!.x &&
+        point.y === right.corners[index]!.y,
+    )
+  );
+}
+
 export async function getImageUploadForUser(
-  db: Database,
+  db: ScanDatabase,
   input: { userId: string; scanId: string; imageId: string },
 ) {
   const [result] = await db
@@ -265,7 +336,7 @@ export async function getImageUploadForUser(
 }
 
 export async function completeImageUpload(
-  db: Database,
+  db: ScanDatabase,
   input: {
     userId: string;
     scanId: string;
@@ -307,13 +378,215 @@ export async function completeImageUpload(
 
 const INITIAL_SCAN_ATTEMPT = 1;
 
+/** This service's sole outbox aggregate type today (P4.2 Task 2). */
+const SCAN_AGGREGATE_TYPE = "scan";
+
+export interface ScanQuotaLimits {
+  dailyAnalysisLimit: number;
+  activeScanLimit: number;
+  monthlySpendLimitUsd: number;
+  scanCostReservationUsd: number;
+}
+
+const DEFAULT_SCAN_QUOTA_LIMITS: ScanQuotaLimits = {
+  dailyAnalysisLimit: 100,
+  activeScanLimit: 20,
+  monthlySpendLimitUsd: 20,
+  scanCostReservationUsd: 0.25,
+};
+
+export interface QuotaDimensionSnapshot {
+  used: number;
+  limit: number;
+  remaining: number;
+}
+
+export interface QuotaHeadroomSnapshot {
+  checkedAt: Date;
+  limits: ScanQuotaLimits;
+  dailyAnalysis: QuotaDimensionSnapshot;
+  activeScans: QuotaDimensionSnapshot;
+  monthlySpend: QuotaDimensionSnapshot & { reservedUsd: number };
+  admissible: boolean;
+  blockedBy: QuotaHeadroomReason | null;
+}
+
+type Queryable =
+  ScanDatabase | Parameters<Parameters<ScanDatabase["transaction"]>[0]>[0];
+
+/**
+ * Reads the same three usage signals `enforceScanQuota` enforces, without
+ * taking the per-user advisory lock. Used both by the polling headroom
+ * endpoint and by `createOrGetScan`'s early admission check, where blocking
+ * on a lock for a cheap, best-effort read would serialize unrelated tabs
+ * for no correctness benefit — the authoritative check still happens once,
+ * locked, at submit/retry.
+ */
+async function computeQuotaHeadroom(
+  queryable: Queryable,
+  input: { userId: string; limits: ScanQuotaLimits; now: Date },
+): Promise<QuotaHeadroomSnapshot> {
+  const dayStart = new Date(input.now);
+  dayStart.setUTCHours(0, 0, 0, 0);
+  const monthStart = new Date(input.now);
+  monthStart.setUTCDate(monthStart.getUTCDate() - 30);
+
+  const [{ value: dailyAnalysisCount }] = await queryable
+    .select({ value: count() })
+    .from(outboxMessages)
+    .innerJoin(scans, eq(scans.id, outboxMessages.aggregateId))
+    .where(
+      and(
+        eq(outboxMessages.topic, ANALYZE_SCAN_JOB),
+        eq(scans.userId, input.userId),
+        gte(outboxMessages.createdAt, dayStart),
+      ),
+    );
+
+  const [{ value: activeScanCount }] = await queryable
+    .select({ value: count() })
+    .from(scans)
+    .where(
+      and(
+        eq(scans.userId, input.userId),
+        inArray(scans.status, ["queued", "processing"]),
+      ),
+    );
+
+  const attempts = await queryable
+    .select({
+      model: scanAttempts.model,
+      inputTokens: scanAttempts.inputTokens,
+      outputTokens: scanAttempts.outputTokens,
+    })
+    .from(scanAttempts)
+    .innerJoin(scans, eq(scans.id, scanAttempts.scanId))
+    .where(
+      and(
+        eq(scans.userId, input.userId),
+        gte(scanAttempts.startedAt, monthStart),
+      ),
+    );
+  const actualSpendUsd = attempts.reduce((total, attempt) => {
+    return (
+      total +
+      (estimateTokenUsageCostUsd(attempt.model, {
+        inputTokens: attempt.inputTokens ?? 0,
+        outputTokens: attempt.outputTokens ?? 0,
+      }) ?? 0)
+    );
+  }, 0);
+  // Reserves for the scan a caller is about to admit, in addition to every
+  // scan already active, so a burst of concurrent submissions cannot spend
+  // past the monthly limit while real token usage is still unknown.
+  const reservedSpendUsd =
+    (activeScanCount + 1) * input.limits.scanCostReservationUsd;
+
+  const dailyOk = dailyAnalysisCount < input.limits.dailyAnalysisLimit;
+  const activeOk = activeScanCount < input.limits.activeScanLimit;
+  const spendOk =
+    actualSpendUsd + reservedSpendUsd <= input.limits.monthlySpendLimitUsd;
+  const blockedBy: QuotaHeadroomReason | null = !dailyOk
+    ? "daily_analysis_limit"
+    : !activeOk
+      ? "active_scan_limit"
+      : !spendOk
+        ? "monthly_spend_limit"
+        : null;
+
+  return {
+    checkedAt: input.now,
+    limits: input.limits,
+    dailyAnalysis: {
+      used: dailyAnalysisCount,
+      limit: input.limits.dailyAnalysisLimit,
+      remaining: Math.max(
+        0,
+        input.limits.dailyAnalysisLimit - dailyAnalysisCount,
+      ),
+    },
+    activeScans: {
+      used: activeScanCount,
+      limit: input.limits.activeScanLimit,
+      remaining: Math.max(0, input.limits.activeScanLimit - activeScanCount),
+    },
+    monthlySpend: {
+      used: actualSpendUsd,
+      limit: input.limits.monthlySpendLimitUsd,
+      remaining: Math.max(
+        0,
+        input.limits.monthlySpendLimitUsd - actualSpendUsd,
+      ),
+      reservedUsd: reservedSpendUsd,
+    },
+    admissible: blockedBy === null,
+    blockedBy,
+  };
+}
+
+function quotaHeadroomBlockedMessage(reason: QuotaHeadroomReason | null) {
+  switch (reason) {
+    case "daily_analysis_limit":
+      return "Your daily scan limit has been reached. Please try again tomorrow.";
+    case "active_scan_limit":
+      return "You already have the maximum number of scans in progress. Please wait for one to finish.";
+    case "monthly_spend_limit":
+      return "This scan would exceed your monthly analysis budget. Please try again after the budget period resets.";
+    default:
+      return "This scan cannot be admitted right now.";
+  }
+}
+
+/**
+ * Advisory headroom for the polling endpoint the client checks before
+ * starting or resuming a capture session. Unlocked, so it can be stale
+ * under concurrency; never treat `admissible: true` as a submit guarantee.
+ */
+export async function getScanQuotaHeadroomForUser(
+  db: ScanDatabase,
+  input: { userId: string; limits?: ScanQuotaLimits; now?: Date },
+): Promise<QuotaHeadroomSnapshot> {
+  return computeQuotaHeadroom(db, {
+    userId: input.userId,
+    limits: input.limits ?? DEFAULT_SCAN_QUOTA_LIMITS,
+    now: input.now ?? new Date(),
+  });
+}
+
+async function enforceScanQuota(
+  transaction: Parameters<Parameters<ScanDatabase["transaction"]>[0]>[0],
+  input: { userId: string; limits: ScanQuotaLimits; now: Date },
+) {
+  // Serializing quota checks per user makes concurrent browser tabs/batch
+  // submissions see the same reservation balance before either can enqueue.
+  // This is the sole authoritative enforcement point; every other quota
+  // read in this module (createOrGetScan's early check, the headroom
+  // polling endpoint) is deliberately unlocked and advisory.
+  await transaction.execute(
+    sql`select pg_advisory_xact_lock(hashtext(${input.userId}))`,
+  );
+  const headroom = await computeQuotaHeadroom(transaction, input);
+  if (!headroom.admissible) {
+    throw new DatabaseCommandError(
+      "quota_exceeded",
+      quotaHeadroomBlockedMessage(headroom.blockedBy),
+    );
+  }
+}
+
 function analyzeScanJobId(scanId: string, attemptNumber: number) {
   return `scan-${scanId}-attempt-${attemptNumber}`;
 }
 
 export async function submitScan(
-  db: Database,
-  input: { userId: string; scanId: string; idempotencyKey: string },
+  db: ScanDatabase,
+  input: {
+    userId: string;
+    scanId: string;
+    idempotencyKey: string;
+    quotaLimits?: ScanQuotaLimits;
+    correlationId?: string;
+  },
 ) {
   return db.transaction(async (transaction) => {
     const [scan] = await transaction
@@ -350,7 +623,7 @@ export async function submitScan(
 
       return {
         record: scan,
-        job: AnalyzeScanJobSchema.parse(existing.payload),
+        job: ANALYZE_SCAN_JOB_CONTRACT.consumerSchema.parse(existing.payload),
         jobId: existing.idempotencyKey,
         created: false,
       } as const;
@@ -382,6 +655,12 @@ export async function submitScan(
       );
     }
 
+    await enforceScanQuota(transaction, {
+      userId: input.userId,
+      limits: input.quotaLimits ?? DEFAULT_SCAN_QUOTA_LIMITS,
+      now: new Date(),
+    });
+
     const submittedAt = new Date();
     const job = AnalyzeScanJobSchema.parse({
       jobVersion: 1,
@@ -390,15 +669,18 @@ export async function submitScan(
       attemptNumber: INITIAL_SCAN_ATTEMPT,
       imageIds: images.map((image) => image.id),
       requestedAt: submittedAt.toISOString(),
+      correlationId: input.correlationId,
     });
     const jobId = analyzeScanJobId(scan.id, INITIAL_SCAN_ATTEMPT);
 
     await transaction.insert(outboxMessages).values({
       topic: ANALYZE_SCAN_JOB,
+      aggregateType: SCAN_AGGREGATE_TYPE,
       aggregateId: scan.id,
       attemptNumber: INITIAL_SCAN_ATTEMPT,
       idempotencyKey: jobId,
       payload: job,
+      correlationId: job.correlationId ?? null,
     });
 
     const [updated] = await transaction
@@ -417,8 +699,13 @@ export async function submitScan(
 }
 
 export async function retryScan(
-  db: Database,
-  input: { userId: string; scanId: string },
+  db: ScanDatabase,
+  input: {
+    userId: string;
+    scanId: string;
+    quotaLimits?: ScanQuotaLimits;
+    correlationId?: string;
+  },
 ) {
   return db.transaction(async (transaction) => {
     const [scan] = await transaction
@@ -448,7 +735,9 @@ export async function retryScan(
         if (latestOutboxMessage) {
           return {
             record: scan,
-            job: AnalyzeScanJobSchema.parse(latestOutboxMessage.payload),
+            job: ANALYZE_SCAN_JOB_CONTRACT.consumerSchema.parse(
+              latestOutboxMessage.payload,
+            ),
             jobId: latestOutboxMessage.idempotencyKey,
             created: false,
           } as const;
@@ -480,6 +769,12 @@ export async function retryScan(
       );
     }
 
+    await enforceScanQuota(transaction, {
+      userId: input.userId,
+      limits: input.quotaLimits ?? DEFAULT_SCAN_QUOTA_LIMITS,
+      now: new Date(),
+    });
+
     const requestedAt = new Date();
     const job = AnalyzeScanJobSchema.parse({
       jobVersion: 1,
@@ -488,15 +783,18 @@ export async function retryScan(
       attemptNumber: nextAttemptNumber,
       imageIds: images.map((image) => image.id),
       requestedAt: requestedAt.toISOString(),
+      correlationId: input.correlationId,
     });
     const jobId = analyzeScanJobId(scan.id, nextAttemptNumber);
 
     await transaction.insert(outboxMessages).values({
       topic: ANALYZE_SCAN_JOB,
+      aggregateType: SCAN_AGGREGATE_TYPE,
       aggregateId: scan.id,
       attemptNumber: nextAttemptNumber,
       idempotencyKey: jobId,
       payload: job,
+      correlationId: job.correlationId ?? null,
     });
 
     const [updated] = await transaction
@@ -513,8 +811,15 @@ export async function retryScan(
   });
 }
 
+const DISMISSIBLE_RESULT_STATUSES = new Set([
+  "identified",
+  "needs_review",
+  "unresolved",
+  "failed",
+]);
+
 export async function cancelScan(
-  db: Database,
+  db: ScanDatabase,
   input: { userId: string; scanId: string },
 ) {
   return db.transaction(async (transaction) => {
@@ -530,15 +835,27 @@ export async function cancelScan(
     if (scan.status === "canceled") {
       return { record: scan, created: false } as const;
     }
-    if (
-      scan.status !== "awaiting_upload" &&
-      scan.status !== "queued" &&
-      scan.status !== "processing"
-    ) {
+    const isActive =
+      scan.status === "awaiting_upload" ||
+      scan.status === "queued" ||
+      scan.status === "processing";
+    const isDismissibleResult = DISMISSIBLE_RESULT_STATUSES.has(scan.status);
+    if (!isActive && !isDismissibleResult) {
       throw new DatabaseCommandError(
         "invalid_state",
         `A scan in ${scan.status} state cannot be canceled.`,
       );
+    }
+    if (isDismissibleResult) {
+      const confirmation = await transaction.query.scanConfirmations.findFirst({
+        where: eq(scanConfirmations.scanId, scan.id),
+      });
+      if (confirmation) {
+        throw new DatabaseCommandError(
+          "invalid_state",
+          "A confirmed scan cannot be dismissed.",
+        );
+      }
     }
 
     const canceledAt = new Date();
@@ -556,8 +873,105 @@ export async function cancelScan(
   });
 }
 
+export interface AbandonedScanCleanupResult {
+  scanId: string;
+  userId: string;
+  imageObjectKeys: string[];
+}
+
+/**
+ * A scan left `awaiting_upload` (no submit, ever) does not count against
+ * daily/active/spend quota, but it does hold a batch's `MAX_SCANS_PER_BATCH`
+ * slot and can leave uploaded-but-never-completed image objects in storage
+ * indefinitely. "Abandoned" means no activity — neither the scan itself nor
+ * any of its images was created after `olderThan` — while still
+ * `awaiting_upload`; a scan a user is still actively adding photos to is
+ * left alone even if it was originally created long ago. Cancellation
+ * mirrors `cancelScan`; callers are expected to best-effort delete the
+ * returned object keys from storage afterward (the three normalized
+ * variants per image, mirroring `deleteAccount`'s cleanup).
+ */
+export async function cleanupAbandonedScans(
+  db: ScanDatabase,
+  input: { olderThan: Date; limit: number },
+): Promise<AbandonedScanCleanupResult[]> {
+  const candidates = await db
+    .select({ scanId: scans.id })
+    .from(scans)
+    .leftJoin(imageAssets, eq(imageAssets.scanId, scans.id))
+    .where(eq(scans.status, "awaiting_upload"))
+    .groupBy(scans.id)
+    .having(
+      sql`greatest(${scans.createdAt}, coalesce(max(${imageAssets.createdAt}), ${scans.createdAt})) < ${input.olderThan}`,
+    )
+    .orderBy(asc(scans.createdAt))
+    .limit(input.limit);
+
+  if (candidates.length === 0) {
+    return [];
+  }
+  const candidateIds = candidates.map((candidate) => candidate.scanId);
+
+  return db.transaction(async (transaction) => {
+    // A plain "FOR UPDATE" lock can't be combined with the aggregate query
+    // above, so lock the candidate rows by ID here and re-verify status
+    // under the lock before canceling, in case one was submitted or
+    // canceled between the two queries.
+    const locked = await transaction
+      .select({ id: scans.id, userId: scans.userId, status: scans.status })
+      .from(scans)
+      .where(inArray(scans.id, candidateIds))
+      .for("update", { skipLocked: true });
+
+    const canceledAt = new Date();
+    const results: AbandonedScanCleanupResult[] = [];
+    for (const scan of locked) {
+      if (scan.status !== "awaiting_upload") continue;
+
+      const images = await transaction
+        .select({
+          id: imageAssets.id,
+          cropProvenance: imageAssets.cropProvenance,
+        })
+        .from(imageAssets)
+        .where(eq(imageAssets.scanId, scan.id));
+
+      await transaction
+        .update(scans)
+        .set({
+          status: "canceled",
+          updatedAt: canceledAt,
+          completedAt: canceledAt,
+        })
+        .where(eq(scans.id, scan.id));
+
+      results.push({
+        scanId: scan.id,
+        userId: scan.userId,
+        imageObjectKeys: images.flatMap((image) => {
+          const lookup = {
+            userId: scan.userId,
+            scanId: scan.id,
+            imageId: image.id,
+          };
+          const variants: ImageObjectVariant[] = [
+            "original",
+            "analysis",
+            "thumbnail",
+          ];
+          if (image.cropProvenance) variants.push("crop");
+          return variants.map((variant) =>
+            deriveImageObjectKey(lookup, variant),
+          );
+        }),
+      });
+    }
+    return results;
+  });
+}
+
 export async function createOrGetBatch(
-  db: Database,
+  db: ScanDatabase,
   input: { userId: string; idempotencyKey: string },
 ) {
   const [created] = await db
@@ -589,7 +1003,7 @@ export async function createOrGetBatch(
 }
 
 export async function getBatchForUser(
-  db: Database,
+  db: ScanDatabase,
   input: { userId: string; batchId: string },
 ) {
   const batch = await db.query.batches.findFirst({
@@ -606,91 +1020,4 @@ export async function getBatchForUser(
     .orderBy(asc(scans.createdAt), asc(scans.id));
 
   return { batch, scanIds: batchScans.map((scan) => scan.id) };
-}
-
-export type OutboxDispatchResult =
-  | { status: "idle" }
-  | { status: "published"; messageId: string; jobId: string }
-  | { status: "deferred"; messageId: string; jobId: string }
-  | { status: "canceled"; messageId: string; jobId: string };
-
-export async function dispatchNextOutboxMessage(
-  db: Database,
-  publish: (job: AnalyzeScanJob, idempotencyKey: string) => Promise<void>,
-  now = new Date(),
-): Promise<OutboxDispatchResult> {
-  return db.transaction(async (transaction) => {
-    const [message] = await transaction
-      .select()
-      .from(outboxMessages)
-      .where(
-        and(
-          isNull(outboxMessages.publishedAt),
-          lte(outboxMessages.availableAt, now),
-        ),
-      )
-      .orderBy(asc(outboxMessages.createdAt))
-      .limit(1)
-      .for("update", { skipLocked: true });
-
-    if (!message) {
-      return { status: "idle" };
-    }
-
-    const [owningScan] = await transaction
-      .select({ status: scans.status })
-      .from(scans)
-      .where(eq(scans.id, message.aggregateId));
-    if (owningScan?.status === "canceled") {
-      await transaction
-        .update(outboxMessages)
-        .set({
-          publishAttempts: sql`${outboxMessages.publishAttempts} + 1`,
-          publishedAt: now,
-          lastError: "Skipped: the owning scan was canceled.",
-        })
-        .where(eq(outboxMessages.id, message.id));
-      return {
-        status: "canceled",
-        messageId: message.id,
-        jobId: message.idempotencyKey,
-      };
-    }
-
-    const nextAttempt = message.publishAttempts + 1;
-    try {
-      const job = AnalyzeScanJobSchema.parse(message.payload);
-      await publish(job, message.idempotencyKey);
-    } catch {
-      const delayMs = Math.min(2 ** Math.min(nextAttempt, 6) * 1_000, 60_000);
-      await transaction
-        .update(outboxMessages)
-        .set({
-          publishAttempts: sql`${outboxMessages.publishAttempts} + 1`,
-          availableAt: new Date(now.getTime() + delayMs),
-          lastError: "Queue publication failed.",
-        })
-        .where(eq(outboxMessages.id, message.id));
-      return {
-        status: "deferred",
-        messageId: message.id,
-        jobId: message.idempotencyKey,
-      };
-    }
-
-    await transaction
-      .update(outboxMessages)
-      .set({
-        publishAttempts: sql`${outboxMessages.publishAttempts} + 1`,
-        publishedAt: now,
-        lastError: null,
-      })
-      .where(eq(outboxMessages.id, message.id));
-
-    return {
-      status: "published",
-      messageId: message.id,
-      jobId: message.idempotencyKey,
-    };
-  });
 }

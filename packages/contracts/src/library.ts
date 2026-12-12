@@ -1,9 +1,64 @@
 import { z } from "zod";
 
-import { CatalogReferenceSchema } from "./catalog.js";
+import { CatalogReferenceSchema } from "./catalog.ts";
 
 export const LibraryListSchema = z.enum(["collection", "wishlist"]);
 export type LibraryList = z.infer<typeof LibraryListSchema>;
+
+export const LibrarySortSchema = z.enum(["recent", "artist", "title"]);
+export type LibrarySort = z.infer<typeof LibrarySortSchema>;
+
+export const LIBRARY_SEARCH_QUERY_MAX_LENGTH = 200;
+export const LIBRARY_PAGE_SIZE_DEFAULT = 50;
+export const LIBRARY_PAGE_SIZE_MAX = 100;
+export const LIBRARY_CURSOR_MAX_LENGTH = 1024;
+/**
+ * Physical copies one saved record can hold. Bounds the `copies` array every
+ * list response embeds, so it is enforced where copies are added rather than
+ * discovered when a response fails to serialize.
+ */
+export const MAX_LIBRARY_COPIES_PER_ITEM = 100;
+
+/**
+ * Search, sort and page parameters shared by every read of saved records.
+ * Reads are keyset-paginated (ADR-0023): `cursor` is the opaque `nextCursor`
+ * a previous page returned under the same `sort`, and a page never overlaps
+ * or skips the one before it however the library changes in between. The
+ * server rejects a cursor it cannot read, or one issued under a different
+ * sort, with `400 invalid_cursor`. `limit` is read from a query string, so
+ * it is coerced from its text form.
+ */
+const LibraryFilterShape = {
+  q: z
+    .string()
+    .trim()
+    .max(LIBRARY_SEARCH_QUERY_MAX_LENGTH)
+    .optional()
+    .transform((value) => (value ? value : undefined)),
+  sort: LibrarySortSchema.optional().default("recent"),
+  cursor: z.string().min(1).max(LIBRARY_CURSOR_MAX_LENGTH).optional(),
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(LIBRARY_PAGE_SIZE_MAX)
+    .default(LIBRARY_PAGE_SIZE_DEFAULT),
+};
+
+export const LibraryQuerySchema = z
+  .object({
+    list: LibraryListSchema,
+    ...LibraryFilterShape,
+  })
+  .strict();
+export type LibraryQuery = z.infer<typeof LibraryQuerySchema>;
+
+/**
+ * `GET /library/favorites` reads favorites across both lists, so it takes no
+ * `list` — a favorite is an attribute of a saved record, not a third list.
+ */
+export const FavoritesQuerySchema = z.object(LibraryFilterShape).strict();
+export type FavoritesQuery = z.infer<typeof FavoritesQuerySchema>;
 
 export const RecordConditionSchema = z.enum([
   "mint",
@@ -26,39 +81,66 @@ export const CopyDetailsInputSchema = z
   })
   .strict();
 
+/**
+ * The reviewed release fields a user commits to, shared by the two ways a
+ * record enters the library: confirming a scan, and placing a catalog result
+ * directly from `/discover` with no scan involved. Keeping one shape means a
+ * saved record carries identical fields whichever door it came through.
+ */
+export const ReviewedReleaseShape = {
+  artist: z.string().trim().min(1).max(255),
+  title: z.string().trim().min(1).max(255),
+  releaseYear: z.number().int().min(1900).max(2200).nullable(),
+  label: z.string().trim().min(1).max(255).nullable(),
+  catalogNumber: z.string().trim().min(1).max(255).nullable(),
+  barcode: z.string().trim().min(1).max(255).nullable(),
+  releaseDate: z
+    .string()
+    .regex(/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/)
+    .nullable()
+    .default(null),
+  country: z.string().trim().min(1).max(10).nullable().default(null),
+  format: z.string().trim().min(1).max(255).nullable().default(null),
+  packaging: z.string().trim().min(1).max(255).nullable().default(null),
+  releaseStatus: z.string().trim().min(1).max(100).nullable().default(null),
+  catalogReference: CatalogReferenceSchema.nullable().default(null),
+  list: LibraryListSchema,
+  notes: z.string().trim().max(2_000).nullable(),
+  copy: CopyDetailsInputSchema.nullable().default(null),
+};
+
+function rejectWishlistCopy(
+  value: { list: LibraryList; copy: unknown },
+  context: z.RefinementCtx,
+) {
+  if (value.list === "wishlist" && value.copy !== null) {
+    context.addIssue({
+      code: "custom",
+      path: ["copy"],
+      message: "Wishlist entries cannot include an owned copy.",
+    });
+  }
+}
+
 export const ConfirmScanRequestSchema = z
   .object({
     selectedCandidateId: z.string().uuid().nullable(),
-    artist: z.string().trim().min(1).max(255),
-    title: z.string().trim().min(1).max(255),
-    releaseYear: z.number().int().min(1900).max(2200).nullable(),
-    label: z.string().trim().min(1).max(255).nullable(),
-    catalogNumber: z.string().trim().min(1).max(255).nullable(),
-    barcode: z.string().trim().min(1).max(255).nullable(),
-    releaseDate: z
-      .string()
-      .regex(/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/)
-      .nullable()
-      .default(null),
-    country: z.string().trim().min(1).max(10).nullable().default(null),
-    format: z.string().trim().min(1).max(255).nullable().default(null),
-    packaging: z.string().trim().min(1).max(255).nullable().default(null),
-    releaseStatus: z.string().trim().min(1).max(100).nullable().default(null),
-    catalogReference: CatalogReferenceSchema.nullable().default(null),
-    list: LibraryListSchema,
-    notes: z.string().trim().max(2_000).nullable(),
-    copy: CopyDetailsInputSchema.nullable().default(null),
+    ...ReviewedReleaseShape,
   })
   .strict()
-  .superRefine((value, context) => {
-    if (value.list === "wishlist" && value.copy !== null) {
-      context.addIssue({
-        code: "custom",
-        path: ["copy"],
-        message: "Wishlist entries cannot include an owned copy.",
-      });
-    }
-  });
+  .superRefine(rejectWishlistCopy);
+
+/**
+ * Placing a release into the library straight from discovery. Identical to a
+ * scan confirmation minus the scan: there is no candidate to select and no
+ * image history, so none is invented — the saved record's
+ * `confirmedFromScanId` stays null and no `scan_confirmations` audit row is
+ * written, because no scan was reviewed.
+ */
+export const PlaceLibraryReleaseSchema = z
+  .object(ReviewedReleaseShape)
+  .strict()
+  .superRefine(rejectWishlistCopy);
 
 export const ConfirmedReleaseSchema = z
   .object({
@@ -91,9 +173,8 @@ export const LibraryCopySchema = z
   })
   .strict();
 
-export const ScanConfirmationSummarySchema = z
+export const PlaceLibraryReleaseResponseSchema = z
   .object({
-    selectedCandidateId: z.string().uuid().nullable(),
     release: ConfirmedReleaseSchema,
     libraryItem: z
       .object({
@@ -103,7 +184,66 @@ export const ScanConfirmationSummarySchema = z
         copy: LibraryCopySchema.nullable(),
       })
       .strict(),
+    placedAt: z.string().datetime(),
+  })
+  .strict();
+
+/**
+ * Body of `POST /library/{itemId}/copies`: a second pressing of a record the
+ * user already owns, or a copy recorded again after the last one was removed
+ * (ADR-0024). Every field is optional and defaults to null, so `{}` records a
+ * blank copy exactly as a collection placement does. The request needs an
+ * `Idempotency-Key`: a copy has no natural identity — two blank copies are
+ * legitimately distinct — so a retried request is recognized by its key.
+ */
+export const CreateLibraryCopySchema = CopyDetailsInputSchema;
+
+export const UpdateLibraryCopySchema = z
+  .object({
+    mediaCondition: RecordConditionSchema.nullable().optional(),
+    sleeveCondition: RecordConditionSchema.nullable().optional(),
+    location: z.string().trim().min(1).max(255).nullable().optional(),
+    notes: z.string().trim().max(2_000).nullable().optional(),
+    acquiredAt: z.iso.date().nullable().optional(),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (Object.keys(value).length === 0) {
+      context.addIssue({
+        code: "custom",
+        message: "Provide a copy field to update.",
+      });
+    }
+  });
+
+export const DeleteLibraryCopyResponseSchema = z
+  .object({ id: z.string().uuid() })
+  .strict();
+
+/**
+ * P4.2 Task 3: a confirmation is recorded before the core consumer has
+ * resolved a release or written a library row, so `release`/`libraryItem`
+ * are null until `status` (added here) is `"completed"`. Both new fields are
+ * plain optional (no default), not just nullable, so a response fixture
+ * frozen before this change -- which has neither key at all -- still
+ * round-trips unchanged (ADR-0022).
+ */
+export const ScanConfirmationSummarySchema = z
+  .object({
+    selectedCandidateId: z.string().uuid().nullable(),
+    release: ConfirmedReleaseSchema.nullable(),
+    libraryItem: z
+      .object({
+        id: z.string().uuid(),
+        list: LibraryListSchema,
+        notes: z.string().nullable(),
+        copy: LibraryCopySchema.nullable(),
+      })
+      .strict()
+      .nullable(),
+    status: z.enum(["pending", "completed"]).optional(),
     confirmedAt: z.string().datetime(),
+    completedAt: z.string().datetime().nullable().optional(),
   })
   .strict();
 
@@ -111,24 +251,59 @@ export const ConfirmScanResponseSchema = ScanConfirmationSummarySchema.extend({
   scanId: z.string().uuid(),
 }).strict();
 
+/**
+ * Enough to request a signed read of the cover photo the item was confirmed
+ * from, through the existing scan-scoped image endpoint. Null whenever the
+ * item has no scan history or its scan kept no completed image.
+ */
+export const LibraryCoverImageSchema = z
+  .object({
+    scanId: z.string().uuid(),
+    imageId: z.string().uuid(),
+  })
+  .strict();
+
 export const LibraryItemResultSchema = z
   .object({
     id: z.string().uuid(),
     list: LibraryListSchema,
     notes: z.string().nullable(),
     release: ConfirmedReleaseSchema,
+    // Zero for a wishlist record, and for a collection record whose copies
+    // were all removed: the list is the user's statement of ownership, the
+    // copies are its inventory, and removing the last copy changes only the
+    // inventory (ADR-0024).
     copyCount: z.number().int().nonnegative(),
-    copies: z.array(LibraryCopySchema).max(100),
+    copies: z.array(LibraryCopySchema).max(MAX_LIBRARY_COPIES_PER_ITEM),
     confirmedFromScanId: z.string().uuid().nullable(),
+    coverImage: LibraryCoverImageSchema.nullable(),
+    // When the user marked this record a favorite; null when they have not.
+    // A favorite belongs to the saved relationship, whichever list it is in,
+    // and disappears with the record rather than outliving it.
+    favoritedAt: z.string().datetime().nullable(),
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
   })
   .strict();
 
+/**
+ * One page of saved records. `nextCursor` continues the same `list`/`q`/
+ * `sort` from where this page ended and is null on the last page; a caller
+ * that wants every matching record follows it until then, which is what
+ * `GET /library/export` does server-side.
+ */
 export const GetLibraryResponseSchema = z
   .object({
     list: LibraryListSchema,
-    items: z.array(LibraryItemResultSchema).max(100),
+    items: z.array(LibraryItemResultSchema).max(LIBRARY_PAGE_SIZE_MAX),
+    nextCursor: z.string().nullable(),
+  })
+  .strict();
+
+export const GetFavoritesResponseSchema = z
+  .object({
+    items: z.array(LibraryItemResultSchema).max(LIBRARY_PAGE_SIZE_MAX),
+    nextCursor: z.string().nullable(),
   })
   .strict();
 
@@ -140,14 +315,61 @@ export const AddLibraryItemSchema = z
   })
   .strict();
 
+export const UpdateLibraryItemSchema = z
+  .object({
+    list: LibraryListSchema.optional(),
+    notes: z.string().trim().max(2_000).nullable().optional(),
+    // Favorite/unfavorite is idempotent by identity: `true` on an already
+    // favorited record keeps its original `favoritedAt`, and `false` on an
+    // unfavorited one is a no-op, so a double-tap converges either way.
+    favorite: z.boolean().optional(),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (
+      value.list === undefined &&
+      value.notes === undefined &&
+      value.favorite === undefined
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "At least one library item field must be provided.",
+      });
+    }
+  });
+
+export const UpdateLibraryItemResponseSchema = LibraryItemResultSchema;
+
+export const DeleteLibraryItemResponseSchema = z
+  .object({
+    id: z.string().uuid(),
+  })
+  .strict();
+
 export type AddLibraryItem = z.infer<typeof AddLibraryItemSchema>;
+export type UpdateLibraryItem = z.infer<typeof UpdateLibraryItemSchema>;
+export type UpdateLibraryItemResponse = z.infer<
+  typeof UpdateLibraryItemResponseSchema
+>;
+export type DeleteLibraryItemResponse = z.infer<
+  typeof DeleteLibraryItemResponseSchema
+>;
+export type RecordCondition = z.infer<typeof RecordConditionSchema>;
 export type CopyDetailsInput = z.infer<typeof CopyDetailsInputSchema>;
 export type LibraryCopy = z.infer<typeof LibraryCopySchema>;
+export type CreateLibraryCopy = z.infer<typeof CreateLibraryCopySchema>;
+export type UpdateLibraryCopy = z.infer<typeof UpdateLibraryCopySchema>;
 export type ConfirmScanRequest = z.infer<typeof ConfirmScanRequestSchema>;
 export type ConfirmedRelease = z.infer<typeof ConfirmedReleaseSchema>;
 export type ScanConfirmationSummary = z.infer<
   typeof ScanConfirmationSummarySchema
 >;
 export type ConfirmScanResponse = z.infer<typeof ConfirmScanResponseSchema>;
+export type LibraryCoverImage = z.infer<typeof LibraryCoverImageSchema>;
 export type LibraryItemResult = z.infer<typeof LibraryItemResultSchema>;
 export type GetLibraryResponse = z.infer<typeof GetLibraryResponseSchema>;
+export type GetFavoritesResponse = z.infer<typeof GetFavoritesResponseSchema>;
+export type PlaceLibraryRelease = z.infer<typeof PlaceLibraryReleaseSchema>;
+export type PlaceLibraryReleaseResponse = z.infer<
+  typeof PlaceLibraryReleaseResponseSchema
+>;

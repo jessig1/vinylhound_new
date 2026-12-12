@@ -3,18 +3,22 @@ import Link from "next/link";
 import { MAX_SCANS_PER_PAGE } from "@vinylhound/contracts";
 import { listScansForUser } from "@vinylhound/database";
 
+import { requireUserId } from "@/server/auth";
 import { getServerContext } from "@/server/context";
 
-import { Art, Icon } from "../ui";
+import { CoverArt } from "../cover-art";
+import { Icon } from "../ui";
 
 export const dynamic = "force-dynamic";
 
 export default async function ScansPage() {
   const context = getServerContext();
-  const { summaries } = await listScansForUser(context.database.db, {
-    userId: context.config.DEVELOPMENT_USER_ID,
-    limit: MAX_SCANS_PER_PAGE,
-  });
+  const userId = await requireUserId(context);
+  const { summaries } = await listScansForUser(
+    context.database.scan,
+    context.database.core,
+    { userId, limit: MAX_SCANS_PER_PAGE },
+  );
 
   return (
     <main className="content-page library-page">
@@ -36,8 +40,21 @@ export default async function ScansPage() {
               ? `/scans/batch/${scan.batchId}`
               : `/scans/${scan.scanId}`;
             return (
-              <article className="scan-row" id={scan.scanId} key={scan.scanId}>
-                <Art title={title} tone={toneFor(scan.scanId)} />
+              <Link
+                className="scan-row"
+                href={href}
+                id={scan.scanId}
+                key={scan.scanId}
+              >
+                <CoverArt
+                  image={
+                    scan.thumbnailImageId
+                      ? { scanId: scan.scanId, imageId: scan.thumbnailImageId }
+                      : null
+                  }
+                  title={title}
+                  tone={toneFor(scan.scanId)}
+                />
                 <div className="scan-row__title">
                   <h2>{title}</h2>
                   <p>{scan.topCandidate?.artist ?? "No candidate yet"}</p>
@@ -48,10 +65,8 @@ export default async function ScansPage() {
                 <time dateTime={scan.createdAt}>
                   {new Date(scan.createdAt).toLocaleDateString()}
                 </time>
-                <Link aria-label={`Open ${title}`} href={href}>
-                  <Icon name="chevronRight" size={16} />
-                </Link>
-              </article>
+                <Icon name="chevronRight" size={16} />
+              </Link>
             );
           })}
         </section>

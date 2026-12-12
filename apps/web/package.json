@@ -3,24 +3,28 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev --webpack",
-    "build": "next build --webpack",
+    "dev": "next dev",
+    "dev:https": "node ../../scripts/dev-https.mjs",
+    "build": "next build",
     "start": "next start",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test --project=mobile-chromium",
+    "test:e2e:matrix": "playwright test"
   },
   "dependencies": {
-    "@next/env": "^16.3.2",
+    "@clerk/nextjs": "^7.8.3",
+    "@next/env": "^16.3.3",
     "@vinylhound/catalog": "^0.1.0",
     "@vinylhound/config": "^0.1.0",
     "@vinylhound/contracts": "^0.1.0",
     "@vinylhound/database": "^0.1.0",
     "@vinylhound/domain": "0.1.0",
     "@vinylhound/storage": "^0.1.0",
-    "next": "16.3.2",
+    "next": "16.4.5",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.13.0",
     "@playwright/test": "^1.62.1",
     "@types/pg": "^8.23.1",
     "pg": "^8.23.0",

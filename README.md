@@ -1,5 +1,15 @@
 # VinylHound
 
+[![CI](https://github.com/jessig1/vinylhound_new/actions/workflows/ci.yml/badge.svg)](https://github.com/jessig1/vinylhound_new/actions/workflows/ci.yml)
+[![Security](https://github.com/jessig1/vinylhound_new/actions/workflows/security.yml/badge.svg)](https://github.com/jessig1/vinylhound_new/actions/workflows/security.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+> **Project status:** Phase 4 service extraction is complete. Phase 5 plans
+> reliable hands-free capture, a private AI baseline, and measured
+> collection-aware discovery. Phase 2's remaining manual gates and P3.4's
+> open task remain separately tracked. The demonstration environment may be
+> offline outside scheduled portfolio demos.
+
 VinylHound is a mobile-first application for identifying vinyl albums from cover photos and organizing the results into a collection or wishlist. It supports camera capture, single-photo upload, and batch ingestion.
 
 This repository contains the completed project foundation and a working first
@@ -9,6 +19,10 @@ candidates for correction, and atomically adds the reviewed release to collectio
 or wishlist. PostgreSQL persistence, signed S3-compatible uploads, server-side
 validation, transactional queue delivery, OpenAI analysis, and the complete audit
 trail sit behind the web and worker boundaries.
+
+VinylHound is a portfolio and learning project, not a verified catalog service.
+AI and catalog results remain reviewable candidates, cover recognition does not
+prove a particular pressing, and no uptime or support SLA is offered.
 
 ## Product shape
 
@@ -37,7 +51,33 @@ packages/
   storage/      Object-storage port
 docs/
   decisions/    Architecture decision records
+infra/
+  terraform/    AWS platform and environment definitions
 ```
+
+## Architecture
+
+The application is a modular monolith with independently deployable web and
+worker processes. PostgreSQL is authoritative, BullMQ/Redis transports local
+jobs, SQS transports AWS jobs, and S3-compatible storage holds images. The
+worker calls OpenAI only after the web process commits the scan and
+transactional outbox record.
+
+```mermaid
+flowchart LR
+  Browser --> Web[Next.js web]
+  Browser -->|signed upload| S3[(S3)]
+  Web --> DB[(PostgreSQL)]
+  DB -->|outbox| Worker[Node worker]
+  Worker --> Queue[(BullMQ / SQS)]
+  Queue --> Worker
+  Worker --> S3
+  Worker --> OpenAI
+  Worker --> DB
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for boundaries, reliability
+rules, authentication, and the AWS deployment evolution.
 
 ## Quick start
 
@@ -53,12 +93,42 @@ npm run dev
 
 On macOS or Linux, use `cp .env.example .env`. Open `http://localhost:3000`.
 
+The development server also allows hot reload from this computer's exact local
+IPv4 addresses, including LAN and WSL adapters. Restart `npm run dev` after an
+adapter's address changes so the development origin list is refreshed.
+
+For live camera capture and photo uploads, use `http://localhost:3000/scan`
+on this computer or HTTPS from another device. Plain HTTP on a LAN/WSL IP
+does not provide the browser camera and image hashing APIs.
+
+P5.1's experimental automatic cover capture is off by default. To try it
+locally, set `CAPTURE_CANDIDATE_MODE_ENABLED=true` in the root `.env` and
+restart the web server. Changing `.env.example` does not change a running
+server. With the flag off, the viewfinder asks you to use **Capture photo**.
+See [the capture test guide](docs/TESTING.md#experimental-cover-capture-p51-task-1)
+for the current detector limitations.
+
+`npm run dev` serves HTTP. Browsers treat `http://localhost` as a secure
+context, so camera capture and image hashing work there without HTTPS.
+To serve `https://localhost:3000/scan`, stop the HTTP dev server first and run:
+
+```bash
+npm run dev:https
+```
+
+Next.js generates a local development certificate on the first run and may
+prompt to trust its certificate authority. On Windows, the command selects
+the system trust store so a protected Java installation cannot force Next.js
+to fall back to HTTP. Certificates are ignored by git. Confirm that Next.js
+prints an HTTPS URL before opening it. See the [Next.js HTTPS instructions](https://nextjs.org/docs/app/api-reference/cli/next#using-https-during-development).
+
 The web shell does not require an OpenAI key. Before wiring or running image analysis, create an OpenAI API project/key and set `OPENAI_API_KEY` only in the server/worker environment. The consumer ChatGPT product is not called directly; VinylHound uses the OpenAI API.
 
 Run `npm run dev:worker` in a second terminal to publish committed outbox rows to
 Redis. When `OPENAI_API_KEY` is non-empty, the same process starts the BullMQ
-analysis consumer. Without a key, publication still runs and analysis jobs remain
-waiting without making billable API calls.
+analysis consumer. Without a key, publication still runs and analysis jobs
+remain waiting without making billable API calls. AWS deployments select the
+SQS adapter instead; local setup remains unchanged.
 
 Album identification defaults to `gpt-5.6-sol` with `high` image detail and an
 artist/title-first prompt. To validate it locally, upload the same difficult
@@ -74,6 +144,20 @@ npm run check
 npm run build
 ```
 
+## Contributing and support
+
+VinylHound uses an issue-first contribution model. Small fixes and
+documentation improvements are welcome; discuss substantial features or
+architecture changes before implementation.
+
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+- Use [GitHub Discussions](https://github.com/jessig1/vinylhound_new/discussions)
+  for proposals, questions, and support.
+- Use [GitHub Issues](https://github.com/jessig1/vinylhound_new/issues) for
+  accepted work and reproducible bugs.
+- Report vulnerabilities privately according to [SECURITY.md](SECURITY.md).
+- Follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## Documentation
 
 - [Product definition](docs/PRODUCT.md)
@@ -82,12 +166,21 @@ npm run build
 - [API and job contracts](docs/API.md)
 - [OpenAI integration](docs/OPENAI_INTEGRATION.md)
 - [Security and privacy](docs/SECURITY.md)
+- [Operations runbook](docs/OPERATIONS.md)
+- [Public repository operations](docs/PUBLIC_REPOSITORY.md)
 - [Testing and AI evaluations](docs/TESTING.md)
 - [Private model evaluation runner](docs/EVALUATION.md)
 - [Catalog source evaluation](docs/CATALOG_EVALUATION.md)
 - [Delivery roadmap](docs/ROADMAP.md)
+- [Phase 5 plan](docs/roadmap/phase-5-capture-ai-discovery.md)
 - [Architecture decisions](docs/decisions/README.md)
+- [Contributing guide](CONTRIBUTING.md)
+- [Security reporting](SECURITY.md)
 
 ## Current boundaries
 
 The repository is a modular monolith, not a collection of deployed microservices. The web app and worker are separate processes, while shared packages enforce boundaries. That is enough separation for independent scaling later without forcing distributed-system overhead into the personal-project phase.
+
+## License
+
+VinylHound is available under the [MIT License](LICENSE).

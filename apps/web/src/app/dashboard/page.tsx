@@ -1,15 +1,62 @@
 import Link from "next/link";
 
-import { collection, recentScans, wishlist } from "../data";
-import { Art, Icon } from "../ui";
-import { UserGreeting } from "../user-greeting";
+import {
+  countLibraryItemsForUser,
+  listLibraryItemsForUser,
+  listScansForUser,
+} from "@vinylhound/database";
 
-export default function DashboardPage() {
+import { requireUserId } from "@/server/auth";
+import { getServerContext } from "@/server/context";
+
+import { CoverArt } from "../cover-art";
+import { Icon } from "../ui";
+import { UserGreeting } from "../user-greeting";
+import { ScanActivityRow } from "./scan-activity-row";
+
+export const dynamic = "force-dynamic";
+
+export default async function DashboardPage() {
+  const context = getServerContext();
+  const userId = await requireUserId(context);
+  const [scans, collection, wishlist, collectionCount, wishlistCount] =
+    await Promise.all([
+      listScansForUser(context.database.scan, context.database.core, {
+        userId,
+        limit: 3,
+      }),
+      // The previews show three records each; the counts come separately.
+      listLibraryItemsForUser(context.database.core, context.database.scan, {
+        userId,
+        list: "collection",
+        limit: 3,
+      }),
+      listLibraryItemsForUser(context.database.core, context.database.scan, {
+        userId,
+        list: "wishlist",
+        limit: 3,
+      }),
+      countLibraryItemsForUser(context.database.core, {
+        userId,
+        list: "collection",
+      }),
+      countLibraryItemsForUser(context.database.core, {
+        userId,
+        list: "wishlist",
+      }),
+    ]);
+
   return (
     <main className="dashboard-page content-page">
       <header className="page-heading dashboard-heading">
         <div>
-          <p className="section-kicker">Monday, August 24</p>
+          <p className="section-kicker">
+            {new Intl.DateTimeFormat("en-US", {
+              weekday: "long",
+              month: "long",
+              day: "numeric",
+            }).format(new Date())}
+          </p>
           <UserGreeting />
           <p>Your shelves are looking good. Ready to add another find?</p>
         </div>
@@ -46,58 +93,37 @@ export default function DashboardPage() {
         <div className="section-heading">
           <div>
             <p className="section-kicker">Your activity</p>
-            <h2>Recent scans</h2>
+            <h2>Latest scans</h2>
           </div>
           <Link href="/scans">
             See all <Icon name="arrowRight" size={17} />
           </Link>
         </div>
-        <div className="scan-list">
-          {recentScans.map((scan) => (
-            <article className="scan-row" key={scan.id}>
-              <Art title={scan.title} tone={scan.tone} />
-              <div className="scan-row__title">
-                <h3>{scan.title}</h3>
-                <p>
-                  {scan.artist} · {scan.year}
-                </p>
-              </div>
-              <span
-                className={`status status--${
-                  scan.status === "Matched" ? "success" : "review"
-                }`}
-              >
-                {scan.status === "Matched" ? (
-                  <Icon name="check" size={14} />
-                ) : (
-                  <Icon name="clock" size={14} />
-                )}
-                {scan.status}
-              </span>
-              <time>{scan.time}</time>
-              <Link
-                aria-label={`Open ${scan.title} scan`}
-                href={`/scans#${scan.id}`}
-              >
-                <Icon name="chevronRight" size={18} />
-              </Link>
-            </article>
-          ))}
-        </div>
+        {scans.summaries.length ? (
+          <div className="scan-list scan-list--activity">
+            {scans.summaries.map((scan) => (
+              <ScanActivityRow key={scan.scanId} scan={scan} />
+            ))}
+          </div>
+        ) : (
+          <DashboardEmpty message="Your latest scans will appear here." />
+        )}
       </section>
 
       <div className="dashboard-columns">
         <LibraryPreview
-          albums={collection.slice(0, 3)}
-          count="48 records"
+          albums={collection.items}
+          count={collectionCount}
+          emptyMessage="Records you add to your shelf will appear here."
           href="/collection"
-          title="From your collection"
+          title="Collection"
         />
         <LibraryPreview
-          albums={wishlist.slice(0, 3)}
-          count="12 records"
+          albums={wishlist.items}
+          count={wishlistCount}
+          emptyMessage="Records you save for later will appear here."
           href="/wishlist"
-          title="On your wishlist"
+          title="Wishlist"
         />
       </div>
     </main>
@@ -117,11 +143,13 @@ function BrandBadge() {
 function LibraryPreview({
   albums,
   count,
+  emptyMessage,
   href,
   title,
 }: {
-  albums: typeof collection;
-  count: string;
+  albums: Awaited<ReturnType<typeof listLibraryItemsForUser>>["items"];
+  count: number;
+  emptyMessage: string;
   href: string;
   title: string;
 }) {
@@ -130,21 +158,60 @@ function LibraryPreview({
       <div className="section-heading section-heading--compact">
         <div>
           <h2>{title}</h2>
-          <p>{count}</p>
+          <p>
+            {count} {count === 1 ? "record" : "records"}
+          </p>
         </div>
         <Link href={href}>
           View all <Icon name="arrowRight" size={17} />
         </Link>
       </div>
-      <div className="album-grid album-grid--preview">
-        {albums.map((album) => (
-          <article className="album-card" key={album.id}>
-            <Art title={album.title} tone={album.tone} />
-            <h3>{album.title}</h3>
-            <p>{album.artist}</p>
-          </article>
-        ))}
-      </div>
+      {albums.length ? (
+        <div className="album-grid album-grid--preview">
+          {albums.map((item) => (
+            <Link
+              className="album-card"
+              href={`/library/${item.id}`}
+              key={item.id}
+            >
+              <CoverArt
+                image={item.coverImage}
+                title={item.release.title}
+                tone={toneFor(item.id)}
+              />
+              <h3>{item.release.title}</h3>
+              <p>{item.release.artist}</p>
+            </Link>
+          ))}
+        </div>
+      ) : (
+        <DashboardEmpty message={emptyMessage} />
+      )}
     </section>
   );
+}
+
+function DashboardEmpty({ message }: { message: string }) {
+  return <p className="dashboard-empty">{message}</p>;
+}
+
+const tones = [
+  "blue",
+  "cream",
+  "sun",
+  "crosswalk",
+  "classroom",
+  "chrome",
+  "ocean",
+  "green",
+  "snow",
+  "red",
+  "rainbow",
+  "water",
+] as const;
+
+function toneFor(id: string) {
+  let value = 0;
+  for (const character of id) value = (value + character.charCodeAt(0)) % 997;
+  return tones[value % tones.length]!;
 }

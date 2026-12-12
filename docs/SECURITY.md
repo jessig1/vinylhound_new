@@ -4,6 +4,12 @@
 
 Album photos are user content. They may unintentionally include faces, addresses, receipts, reflections, geolocation EXIF, or other private material. API keys, session tokens, signed URLs, and storage credentials are secrets. Collection and wishlist data are private by default.
 
+Automatic camera capture retains the full accepted frame privately, including
+its background, and a linked cover crop. The crop feeds analysis and the
+thumbnail; neither raw object has a public URL. A manually captured or uploaded
+photo uses its full image for analysis. Server derivatives strip metadata;
+uploaded originals may retain metadata supplied by the device or file.
+
 ## Baseline controls
 
 - Keep all provider and storage credentials on trusted server/worker processes.
@@ -11,11 +17,15 @@ Album photos are user content. They may unintentionally include faces, addresses
 - Generate object keys server-side and scope them by user and scan.
 - Validate size, MIME declaration, decoded file signature, dimensions, and animation before processing.
 - Strip EXIF from derived images. Define whether originals retain EXIF and communicate that policy.
-- Encrypt traffic and managed storage; back up PostgreSQL and test restoration.
-- Apply CSRF protection/session hardening, rate limits, upload quotas, and per-user job concurrency.
+- Encrypt traffic and managed storage; back up PostgreSQL and test restoration
+  according to `docs/OPERATIONS.md`.
+- Apply CSRF protection/session hardening, rate limits, upload quotas, and
+  per-user job concurrency. Per-user daily-analysis, active-scan, and rolling
+  spend controls are enforced before provider jobs enter the outbox.
 - Hash stable user identifiers before using any provider safety identifier.
 - Redact credentials, signed query strings, and user content from logs and error trackers.
-- Set provider spend/rate limits and alert on unusual scan volume.
+- Set provider spend/rate limits and alert on unusual scan volume. The
+  application limits are defense in depth, not a substitute for provider caps.
 
 ## AI-specific threats
 
@@ -26,8 +36,78 @@ Album photos are user content. They may unintentionally include faces, addresses
 
 ## Retention and deletion
 
-Define separate retention periods for originals, derived previews, scan attempts, provider metadata, and library data. A deletion workflow must remove or tombstone database rows, queued work, object versions, thumbnails, and backups according to the published policy. `store: false` is set for OpenAI responses, but provider account data controls must also be reviewed.
+Account data (scans, images, attempts, confirmations, library items/copies)
+is retained until the user deletes their account; there is no automatic
+time-based expiry in this slice (ADR-0014) — VinylHound is a personal
+collection record, not an ephemeral service, so indefinite retention while
+an account exists is the expected behavior. `DELETE /account` (ADR-0014,
+mechanism updated by ADR-0029) performs an ordered hard delete of every
+user-owned database row and best-effort deletes the corresponding S3 objects
+(original, analysis, thumbnail); it defers the hard delete briefly if a scan
+confirmation is still mid-flight (ADR-0029), but every user-owned row is
+still deleted once that settles, with no user action required. Shared
+catalog rows (`albums`, `releases`) are never deleted, since other users'
+library items may reference them. A future backup/lifecycle policy
+should also cover backups and any orphaned S3 objects a failed best-effort
+delete leaves behind (`docs/HANDOFF.md`'s known gaps). `store: false` is set
+for OpenAI responses, but provider account data controls must also be
+reviewed.
 
 ## Before multi-user/public deployment
 
-Add a threat model, authorization integration tests, dependency/container scanning, secret scanning, abuse controls, a privacy notice, account export/deletion, and an incident-response contact/process.
+Add a threat model, authorization integration tests, dependency/container
+scanning, secret scanning, abuse controls, and an incident-response
+contact/process. Account export/deletion is implemented (ADR-0014); a
+published privacy notice describing this policy in user-facing terms is
+still needed.
+
+## GitHub security automation
+
+`.github/workflows/security.yml` runs on pull requests, pushes to `main`, a
+weekly schedule, and manual dispatch. It provides three visible Actions/PR
+checks:
+
+- **Security / CodeQL** scans JavaScript/TypeScript and uploads findings to
+  the repository Security tab's code-scanning view.
+- **Security / Secret scan** runs Gitleaks against complete committed history,
+  redacts findings, uploads SARIF to the same Security view, and fails the
+  check when it finds a secret. SARIF publishing is skipped only for untrusted
+  fork pull requests, where GitHub withholds `security-events: write`.
+- **Security / Dependency review** fails a pull request that introduces a
+  high-or-higher severity dependency or an AGPL-licensed dependency.
+
+Enable **Code scanning alerts**, **Secret scanning alerts**, **Dependabot
+alerts**, and **Dependabot security updates** in the repository's GitHub
+Security settings. CodeQL/Gitleaks findings then appear in the Security tab;
+Dependabot advisories appear there independently of workflow runs. Configure
+the protected `main` branch to require `CI / validate`, `Security / CodeQL`,
+`Security / Secret scan`, and `Security / Dependency review` before merging.
+`dependabot.yml` checks npm dependencies weekly; review its pull requests with
+the same required checks.
+
+## Public repository and supply chain
+
+Root `SECURITY.md` is the contributor-facing disclosure policy; vulnerabilities
+go through GitHub private vulnerability reporting, never public issues.
+`CONTRIBUTING.md`, issue forms, the pull-request template, CODEOWNERS, and
+`docs/PUBLIC_REPOSITORY.md` define the issue-first workflow and visibility gate.
+
+GitHub workflow permissions are read-only by default. Third-party actions are
+pinned to commit SHAs. Pull-request workflows never use `pull_request_target`,
+AWS OIDC, deployment environments, OpenAI/Clerk keys, or AWS runtime secrets.
+Only an exact repository/environment OIDC subject can assume a deploy role.
+
+The private pre-release repository still runs the full-history Gitleaks check,
+but does not attempt to upload Gitleaks SARIF or CodeQL results until the
+visibility-change gate has completed and GitHub code scanning is enabled. This
+keeps security scanning enforced without failing solely because private-repo
+code-scanning uploads are unavailable.
+
+Container builds use digest-pinned bases, run as a non-root user with a
+read-only root filesystem, produce standalone CI SBOMs, and are scanned before
+deployment. Development deployment images omit attached SBOM/provenance
+attestations because Lambda requires a single supported image manifest.
+Development Lambda roles, staging ECS task roles, and
+production EKS Pod Identity roles separate web from worker access; only worker
+runtimes receive the OpenAI key. S3 and SQS are private and encrypted, S3 is
+versioned, and AWS access uses short-lived role credentials.

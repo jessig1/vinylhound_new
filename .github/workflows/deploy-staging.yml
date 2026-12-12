@@ -1,0 +1,250 @@
+name: Deploy staging
+
+# FROZEN as of P4.3 Task 3 (2026-09-23): infra/terraform/environment's
+# writer transferred to https://github.com/jessig1/vinylhound-platform.
+# This workflow is disabled (gh workflow disable). Kept for reference/
+# rollback only. Image builds for staging moved to
+# build-staging-images.yml in this repository; deploys now happen from the
+# platform repository's own deploy-staging.yml (manual
+# `gh workflow run deploy-staging.yml --repo jessig1/vinylhound-platform`).
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: staging-platform
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: us-east-1
+  TF_IN_AUTOMATION: "true"
+  TF_VAR_environment: staging
+
+jobs:
+  deploy:
+    name: Build, deploy, and verify
+    # Native arm64 avoids QEMU-emulated cross-compilation for the
+    # `platforms: linux/arm64` image builds below; every other step here
+    # (Terraform, AWS CLI, curl) is I/O-bound, not CPU-bound, so it runs
+    # the same either way. Free for public repos (GitHub Changelog,
+    # 2025-08-07: "arm64 hosted runners for public repositories are now
+    # generally available").
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    environment: staging
+    steps:
+      - name: Load staging deployment configuration
+        id: configuration
+        env:
+          AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          ECR_WEB_REPOSITORY: ${{ vars.ECR_WEB_REPOSITORY }}
+          ECR_WORKER_REPOSITORY: ${{ vars.ECR_WORKER_REPOSITORY }}
+          ECR_DISCOVERY_REPOSITORY: ${{ vars.ECR_DISCOVERY_REPOSITORY }}
+          VPC_CIDR: ${{ vars.VPC_CIDR }}
+          DOMAIN_NAME: ${{ vars.DOMAIN_NAME }}
+          APP_HOSTNAME: ${{ vars.APP_HOSTNAME }}
+          BUDGET_ALERT_EMAIL: ${{ vars.BUDGET_ALERT_EMAIL }}
+        run: |
+          missing=()
+          for name in AWS_DEPLOY_ROLE_ARN TF_STATE_BUCKET ECR_WEB_REPOSITORY ECR_WORKER_REPOSITORY ECR_DISCOVERY_REPOSITORY VPC_CIDR DOMAIN_NAME APP_HOSTNAME BUDGET_ALERT_EMAIL; do
+            [[ -n "${!name}" ]] || missing+=("$name")
+          done
+          if (( ${#missing[@]} > 0 )); then
+            echo "::notice title=Staging deployment skipped::Configure the staging environment variables first: ${missing[*]}."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+          echo "TF_VAR_vpc_cidr=$VPC_CIDR" >> "$GITHUB_ENV"
+          echo "TF_VAR_domain_name=$DOMAIN_NAME" >> "$GITHUB_ENV"
+          echo "TF_VAR_hostname=$APP_HOSTNAME" >> "$GITHUB_ENV"
+          echo "TF_VAR_budget_alert_email=$BUDGET_ALERT_EMAIL" >> "$GITHUB_ENV"
+      - if: steps.configuration.outputs.configured == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - if: steps.configuration.outputs.configured == 'true'
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: 1.13.3
+          terraform_wrapper: false
+      - if: steps.configuration.outputs.configured == 'true'
+        uses: aws-actions/configure-aws-credentials@cabfdba3510de1431bac9dba27511d97497fc100 # v5
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - if: steps.configuration.outputs.configured == 'true'
+        run: bash scripts/aws/check-monthly-cost.sh 15 false
+      - if: steps.configuration.outputs.configured == 'true'
+        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2
+      - if: steps.configuration.outputs.configured == 'true'
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Resolve existing web image
+        id: existing-web
+        if: steps.configuration.outputs.configured == 'true'
+        env:
+          REPOSITORY_URL: ${{ vars.ECR_WEB_REPOSITORY }}
+        run: |
+          repository="${REPOSITORY_URL#*/}"
+          digest="$(aws ecr describe-images --repository-name "$repository" --image-ids imageTag="${GITHUB_SHA}-staging" --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true)"
+          if [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Resolve existing worker image
+        id: existing-worker
+        if: steps.configuration.outputs.configured == 'true'
+        env:
+          REPOSITORY_URL: ${{ vars.ECR_WORKER_REPOSITORY }}
+        run: |
+          repository="${REPOSITORY_URL#*/}"
+          digest="$(aws ecr describe-images --repository-name "$repository" --image-ids imageTag="${GITHUB_SHA}-staging" --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true)"
+          if [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Resolve existing discovery image
+        id: existing-discovery
+        if: steps.configuration.outputs.configured == 'true'
+        env:
+          REPOSITORY_URL: ${{ vars.ECR_DISCOVERY_REPOSITORY }}
+        run: |
+          repository="${REPOSITORY_URL#*/}"
+          digest="$(aws ecr describe-images --repository-name "$repository" --image-ids imageTag="${GITHUB_SHA}-staging" --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true)"
+          if [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build and push web
+        id: web
+        if: steps.configuration.outputs.configured == 'true' && steps.existing-web.outputs.exists != 'true'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: Dockerfile.web
+          platforms: linux/arm64
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: ${{ vars.ECR_WEB_REPOSITORY }}:${{ github.sha }}-staging
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
+      - name: Build and push worker
+        id: worker
+        if: steps.configuration.outputs.configured == 'true' && steps.existing-worker.outputs.exists != 'true'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: Dockerfile.worker
+          platforms: linux/arm64
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: ${{ vars.ECR_WORKER_REPOSITORY }}:${{ github.sha }}-staging
+          cache-from: type=gha,scope=worker
+          cache-to: type=gha,mode=max,scope=worker
+      - name: Build and push discovery
+        id: discovery
+        if: steps.configuration.outputs.configured == 'true' && steps.existing-discovery.outputs.exists != 'true'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: Dockerfile.discovery
+          platforms: linux/arm64
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: ${{ vars.ECR_DISCOVERY_REPOSITORY }}:${{ github.sha }}-staging
+          cache-from: type=gha,scope=discovery
+          cache-to: type=gha,mode=max,scope=discovery
+      - name: Initialize environment state
+        id: state
+        if: steps.configuration.outputs.configured == 'true'
+        run: >-
+          terraform -chdir=infra/terraform/environment init
+          -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+          -backend-config="region=${AWS_REGION}"
+          -backend-config="key=environments/staging.tfstate"
+      - name: Create persistent foundation
+        if: steps.configuration.outputs.configured == 'true'
+        run: terraform -chdir=infra/terraform/environment apply -auto-approve -var environment_active=false
+      - name: Verify runtime secrets exist
+        if: steps.configuration.outputs.configured == 'true'
+        run: |
+          terraform -chdir=infra/terraform/environment output -json runtime_secret_arns |
+            jq -r '.[]' |
+            while read -r secret; do aws secretsmanager get-secret-value --secret-id "$secret" >/dev/null; done
+      - name: Provision staging runtime
+        if: steps.configuration.outputs.configured == 'true'
+        env:
+          TF_VAR_environment_active: "true"
+          TF_VAR_deploy_services: "false"
+          TF_VAR_web_image: ${{ vars.ECR_WEB_REPOSITORY }}@${{ steps.web.outputs.digest || steps.existing-web.outputs.digest }}
+          TF_VAR_worker_image: ${{ vars.ECR_WORKER_REPOSITORY }}@${{ steps.worker.outputs.digest || steps.existing-worker.outputs.digest }}
+          TF_VAR_discovery_image: ${{ vars.ECR_DISCOVERY_REPOSITORY }}@${{ steps.discovery.outputs.digest || steps.existing-discovery.outputs.digest }}
+          TF_VAR_deployment_version: ${{ github.sha }}
+          TF_VAR_expires_at: staging-pipeline
+        run: terraform -chdir=infra/terraform/environment apply -auto-approve
+      - name: Ensure database is available
+        if: steps.configuration.outputs.configured == 'true'
+        run: >-
+          bash scripts/aws/ensure-database-available.sh
+          "$(terraform -chdir=infra/terraform/environment output -raw db_cluster_identifier)"
+      - name: Run database migrations
+        id: migrate
+        if: steps.configuration.outputs.configured == 'true'
+        run: bash scripts/aws/run-worker-command.sh migrate
+      - name: Deploy staging services
+        if: steps.configuration.outputs.configured == 'true'
+        env:
+          TF_VAR_environment_active: "true"
+          TF_VAR_deploy_services: "true"
+          TF_VAR_web_image: ${{ vars.ECR_WEB_REPOSITORY }}@${{ steps.web.outputs.digest || steps.existing-web.outputs.digest }}
+          TF_VAR_worker_image: ${{ vars.ECR_WORKER_REPOSITORY }}@${{ steps.worker.outputs.digest || steps.existing-worker.outputs.digest }}
+          TF_VAR_discovery_image: ${{ vars.ECR_DISCOVERY_REPOSITORY }}@${{ steps.discovery.outputs.digest || steps.existing-discovery.outputs.digest }}
+          TF_VAR_deployment_version: ${{ github.sha }}
+          TF_VAR_expires_at: staging-pipeline
+        run: terraform -chdir=infra/terraform/environment apply -auto-approve
+      - name: Wait for services
+        if: steps.configuration.outputs.configured == 'true'
+        run: |
+          cluster="$(terraform -chdir=infra/terraform/environment output -raw ecs_cluster_name)"
+          aws ecs wait services-stable --cluster "$cluster" --services web worker discovery
+      - name: Smoke test
+        if: steps.configuration.outputs.configured == 'true'
+        run: |
+          url="$(terraform -chdir=infra/terraform/environment output -raw application_url)"
+          curl --fail --retry 12 --retry-delay 10 "$url/api/healthz"
+          curl --fail --retry 12 --retry-delay 10 "$url/api/readyz"
+      - name: Mark images as staging verified
+        if: steps.configuration.outputs.configured == 'true'
+        run: |
+          for repository in vinylhound-web vinylhound-worker vinylhound-discovery; do
+            source_digest="$(aws ecr describe-images --repository-name "$repository" --image-ids imageTag="${GITHUB_SHA}-staging" --query 'imageDetails[0].imageDigest' --output text)"
+            verified_digest="$(aws ecr describe-images --repository-name "$repository" --image-ids imageTag="staging-passed-${GITHUB_SHA}" --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true)"
+            if [[ "$verified_digest" == "$source_digest" ]]; then
+              echo "$repository:${GITHUB_SHA}-staging is already marked as staging verified."
+              continue
+            fi
+            if [[ "$verified_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "staging-passed-${GITHUB_SHA} already points at a different immutable $repository image." >&2
+              exit 1
+            fi
+            manifest="$(aws ecr batch-get-image --repository-name "$repository" --image-ids imageTag="${GITHUB_SHA}-staging" --query 'images[0].imageManifest' --output text)"
+            aws ecr put-image --repository-name "$repository" --image-tag "staging-passed-${GITHUB_SHA}" --image-manifest "$manifest"
+          done
+      - name: Deactivate staging
+        if: always() && steps.configuration.outputs.configured == 'true' && steps.state.outcome == 'success'
+        env:
+          TF_VAR_environment_active: "false"
+          TF_VAR_deploy_services: "false"
+          TF_VAR_expires_at: inactive
+        run: bash scripts/aws/terraform-apply-with-retry.sh infra/terraform/environment

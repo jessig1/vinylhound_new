@@ -3,16 +3,33 @@ import { randomUUID } from "node:crypto";
 import type { AlbumIdentifier } from "@vinylhound/ai";
 import { loadQueueWorkerConfig } from "@vinylhound/config";
 import {
-  createDatabase,
+  ANALYZE_SCAN_JOB,
+  SCAN_CONFIRMED_EVENT,
+  type AnalyzeScanJob,
+  type ConfirmationCompletedEvent,
+  type ScanConfirmedEvent,
+} from "@vinylhound/contracts";
+import {
+  coreDatabaseOptionsFromConfig,
+  createCoreDatabase,
+  createScanDatabase,
+  dispatchNextConfirmationReceipt,
   dispatchNextOutboxMessage,
+  scanDatabaseOptionsFromConfig,
 } from "@vinylhound/database";
 import {
   createAnalyzeScanWorker,
   createBullMqScanQueue,
+  createConfirmationCompletionQueue,
+  createConfirmationCompletionWorker,
+  createConfirmationProcessingQueue,
+  createConfirmationProcessingWorker,
 } from "@vinylhound/queue";
 import { createS3ObjectStorage } from "@vinylhound/storage";
 
-import { createScanAnalysisHandler } from "./analysis-handler.js";
+import { createScanAnalysisHandler } from "./analysis-handler.ts";
+import { createConfirmationCompletionHandler } from "./confirmation-completion-handler.ts";
+import { createConfirmationProcessingHandler } from "./confirmation-processing-handler.ts";
 
 // End-to-end test worker: runs the real outbox publisher, queue consumer,
 // storage reads, and persistence with a deterministic identifier instead of
@@ -20,7 +37,11 @@ import { createScanAnalysisHandler } from "./analysis-handler.js";
 
 const config = loadQueueWorkerConfig();
 
-if (!config.DATABASE_URL.includes("vinylhound_e2e")) {
+if (
+  !config.DATABASE_URL.includes("vinylhound_e2e") ||
+  !config.SCAN_DATABASE_URL.includes("vinylhound_e2e") ||
+  !config.CORE_DATABASE_URL.includes("vinylhound_e2e")
+) {
   throw new Error(
     "Refusing to start: the e2e worker must point at the vinylhound_e2e database.",
   );
@@ -68,9 +89,10 @@ const syntheticIdentifier: AlbumIdentifier = {
   },
 };
 
-const database = createDatabase({ connectionString: config.DATABASE_URL });
+const scanDatabase = createScanDatabase(scanDatabaseOptionsFromConfig(config));
+const coreDatabase = createCoreDatabase(coreDatabaseOptionsFromConfig(config));
 const queue = createBullMqScanQueue({
-  redisUrl: config.REDIS_URL,
+  redisUrl: config.REDIS_URL!,
   queueName: config.SCAN_QUEUE_NAME,
 });
 const storage = createS3ObjectStorage({
@@ -82,11 +104,11 @@ const storage = createS3ObjectStorage({
   forcePathStyle: config.S3_FORCE_PATH_STYLE,
 });
 const analysisWorker = createAnalyzeScanWorker({
-  redisUrl: config.REDIS_URL,
+  redisUrl: config.REDIS_URL!,
   queueName: config.SCAN_QUEUE_NAME,
   concurrency: config.ANALYSIS_CONCURRENCY,
   onAnalyzeScan: createScanAnalysisHandler({
-    database: database.db,
+    database: scanDatabase.db,
     storage,
     identifier: syntheticIdentifier,
     configuredModel: "e2e-synthetic-vision",
@@ -99,18 +121,62 @@ const analysisWorker = createAnalyzeScanWorker({
   },
 });
 
+// P4.2 Task 3 (ADR-0028): the browser e2e suite confirms scans, so this
+// worker must run the full pipeline, not just scan analysis, or a confirm
+// click would hang forever waiting for a projection that never lands.
+const confirmationProcessingQueue = createConfirmationProcessingQueue({
+  redisUrl: config.REDIS_URL!,
+  queueName: config.CONFIRMATION_PROCESSING_QUEUE_NAME,
+});
+const confirmationProcessingWorker = createConfirmationProcessingWorker({
+  redisUrl: config.REDIS_URL!,
+  queueName: config.CONFIRMATION_PROCESSING_QUEUE_NAME,
+  onScanConfirmed: createConfirmationProcessingHandler({
+    database: coreDatabase.db,
+  }),
+  onError: (error) => {
+    console.error("[e2e-worker] confirmation-processing consumer error", {
+      errorName: error.name,
+    });
+  },
+});
+const confirmationCompletionQueue = createConfirmationCompletionQueue({
+  redisUrl: config.REDIS_URL!,
+  queueName: config.CONFIRMATION_COMPLETION_QUEUE_NAME,
+});
+const confirmationCompletionWorker = createConfirmationCompletionWorker({
+  redisUrl: config.REDIS_URL!,
+  queueName: config.CONFIRMATION_COMPLETION_QUEUE_NAME,
+  onConfirmationCompleted: createConfirmationCompletionHandler({
+    database: scanDatabase.db,
+  }),
+  onError: (error) => {
+    console.error("[e2e-worker] confirmation-completion consumer error", {
+      errorName: error.name,
+    });
+  },
+});
+
 let stopping = false;
 let nextPoll: NodeJS.Timeout | undefined;
+let nextConfirmedEventPoll: NodeJS.Timeout | undefined;
+let nextConfirmationReceiptPoll: NodeJS.Timeout | undefined;
 
+// P4.2 Task 5 (ADR-0028): split from one combined dispatch loop into two
+// topic-scoped loops on independent schedules, mirroring apps/worker/src/
+// index.ts -- see that file's `dispatchAvailableAnalysisJobs`/
+// `dispatchAvailableConfirmedEvents` for the isolation rationale.
 async function poll() {
   try {
     while (!stopping) {
-      const result = await dispatchNextOutboxMessage(
-        database.db,
-        async (job, idempotencyKey) => {
-          await queue.enqueueAnalyzeScan(job, idempotencyKey);
+      const result = await dispatchNextOutboxMessage(scanDatabase.db, {
+        [ANALYZE_SCAN_JOB]: async (payload, idempotencyKey) => {
+          await queue.enqueueAnalyzeScan(
+            payload as AnalyzeScanJob,
+            idempotencyKey,
+          );
         },
-      );
+      });
       if (result.status !== "published") {
         break;
       }
@@ -126,6 +192,65 @@ async function poll() {
   }
 }
 
+async function confirmedEventPoll() {
+  try {
+    while (!stopping) {
+      const result = await dispatchNextOutboxMessage(scanDatabase.db, {
+        [SCAN_CONFIRMED_EVENT]: async (payload, idempotencyKey) => {
+          await confirmationProcessingQueue.enqueue(
+            payload as ScanConfirmedEvent,
+            idempotencyKey,
+          );
+        },
+      });
+      if (result.status !== "published") {
+        break;
+      }
+    }
+  } catch (error) {
+    console.error("[e2e-worker] scan-confirmed-event polling failed", {
+      errorName: error instanceof Error ? error.name : "UnknownError",
+    });
+  } finally {
+    if (!stopping) {
+      nextConfirmedEventPoll = setTimeout(
+        () => void confirmedEventPoll(),
+        config.CONFIRMATION_DISPATCH_POLL_INTERVAL_MS,
+      );
+    }
+  }
+}
+
+async function confirmationReceiptPoll() {
+  try {
+    while (!stopping) {
+      const result = await dispatchNextConfirmationReceipt(
+        coreDatabase.db,
+        async (payload, idempotencyKey) => {
+          await confirmationCompletionQueue.enqueue(
+            payload as ConfirmationCompletedEvent,
+            idempotencyKey,
+          );
+        },
+      );
+      if (result.status !== "published") {
+        break;
+      }
+    }
+  } catch (error) {
+    console.error("[e2e-worker] confirmation-receipt polling failed", {
+      errorName: error instanceof Error ? error.name : "UnknownError",
+    });
+  } finally {
+    if (!stopping) {
+      nextConfirmationReceiptPoll = setTimeout(
+        () => void confirmationReceiptPoll(),
+        config.CONFIRMATION_DISPATCH_POLL_INTERVAL_MS,
+      );
+    }
+  }
+}
+
 async function shutdown() {
   if (stopping) {
     return;
@@ -134,10 +259,21 @@ async function shutdown() {
   if (nextPoll) {
     clearTimeout(nextPoll);
   }
+  if (nextConfirmedEventPoll) {
+    clearTimeout(nextConfirmedEventPoll);
+  }
+  if (nextConfirmationReceiptPoll) {
+    clearTimeout(nextConfirmationReceiptPoll);
+  }
   await Promise.allSettled([
     analysisWorker.close(),
+    confirmationProcessingWorker.close(),
+    confirmationCompletionWorker.close(),
     queue.close(),
-    database.close(),
+    confirmationProcessingQueue.close(),
+    confirmationCompletionQueue.close(),
+    scanDatabase.close(),
+    coreDatabase.close(),
   ]);
 }
 
@@ -149,3 +285,5 @@ console.info(
   `[e2e-worker] synthetic scan worker started; queue=${config.SCAN_QUEUE_NAME}`,
 );
 void poll();
+void confirmedEventPoll();
+void confirmationReceiptPoll();
