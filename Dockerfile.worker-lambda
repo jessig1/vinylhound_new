@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 ARG NODE_IMAGE=node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
-ARG LAMBDA_NODE_IMAGE=public.ecr.aws/lambda/nodejs:22@sha256:5a56ad90aea87910b0babc885cdf80302a06cfb56822a0e128a2ab4d996c8450
+ARG LAMBDA_NODE_IMAGE=public.ecr.aws/lambda/nodejs:22@sha256:fcde740c1466d00649582b91faa015fe8bb1b36414d67d825f8a9d10e887ece8
 
 FROM ${NODE_IMAGE} AS build
 WORKDIR /workspace
@@ -25,7 +25,13 @@ RUN npm run build --workspace @vinylhound/worker \
   && npm prune --omit=dev
 
 FROM ${LAMBDA_NODE_IMAGE} AS runtime
+ARG AL2023_RELEASE=2023.12.20261211
 WORKDIR ${LAMBDA_TASK_ROOT}
+
+# The Lambda base can lag Amazon Linux security releases. Use a versioned
+# repository with signed packages so both architectures get the tested fixes.
+RUN dnf upgrade -y --releasever="${AL2023_RELEASE}" \
+    && dnf clean all
 
 # The Lambda Runtime Interface Client loads the handler itself rather than
 # via a plain `node <file>` CMD this Dockerfile controls directly, so the

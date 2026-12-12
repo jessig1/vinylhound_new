@@ -6,7 +6,6 @@
 > Trivy base-image vulnerability scan. Superseded Dependabot PRs and remote
 > branches were closed/deleted. `main` is clean at merge commit `628862a`.
 
-
 > **2026-09-28 P5.1 Task 1 implementation:** added candidate-based camera
 > capture with a bundled local worker, time-based tracking, best frozen frame
 > selection, perspective crop preview, removal/replacement handling, and
@@ -126,6 +125,12 @@ the log.
 > repository. `npm run check` passed (428/428, +5 new scaffold tests).
 
 ## Current state — updated 2026-10-01
+
+- **CI and Dependabot delivery (2026-12-12).** PR #46 combines the npm merge
+  workflow with the check-name, handoff formatting, and Lambda image fixes
+  needed for ordinary protected merges. The live `main` rules match the
+  emitted Actions job names and require all four image scans. GitHub deletes
+  source branches after merges.
 
 - **D02 tooling is available; the real baseline is pending.**
   `scripts/capture/` now initializes private `.vhc` recordings into PNGs, draft
@@ -3935,6 +3940,11 @@ DELETE` intended only to inspect response headers while manually verifying
 
 ## Resume point
 
+Confirm the first automated merge and branch deletion when an eligible
+Dependabot update passes the required checks. See
+[Security](SECURITY.md#github-security-automation) for the workflow and
+[Testing](TESTING.md#infrastructure-and-security) for Lambda image maintenance.
+
 **Latest implementation (2026-10-01): finish D02's real-camera baseline using
 `docs/CAPTURE_BASELINE_D02.md`.** Collect consented D01 raw exports beginning with
 a searching view; run `npm run capture:d02 -- init <recording.vhc> <new-private-dir>`,
@@ -5106,11 +5116,25 @@ analysis-handler.ts`'s new timing lines end to end with a real (or synthetic)
 
 ## Session log
 
+- **2026-12-12 - Codex.** Restored formatting in the handoff on `main`,
+  aligned branch protection and its settings script with emitted Actions check
+  names, and added the discovery image scan to the required set. Updated the
+  AWS Node.js 22 Lambda base digest and pinned an Amazon Linux repository
+  release with the remaining OS fixes. PR #46 carries the repair, workflow,
+  and corresponding operations documentation. Related issue #23.
+
+- **2026-12-12 - Codex.** Added GitHub Actions automation to merge same-repository
+  Dependabot npm updates after CI, security, and container checks. The merge job
+  uses GitHub metadata, checks the current PR head at merge time, and relies on
+  the repository's automatic branch deletion. `npm run check` passed (480
+  tests), actionlint passed, and the merge script passed 12 simulated scenarios.
+  A live merge and branch deletion await an eligible Dependabot PR.
+
 - **2026-12-12 - Codex.** Consolidated the newest compatible open Dependabot
   updates (Next.js and `@next/env`, Zod, TypeScript tooling, Node types,
   Vitest, node-pg-migrate, AWS presigner, and lockfile transitive updates) in
-  PR #44. Local `npm run check` passed with 50 files/480 tests and `npm run
-  build` passed. GitHub checks passed except the existing worker-Lambda Trivy
+  PR #44. Local `npm run check` passed with 50 files and 480 tests.
+  `npm run build` passed. GitHub checks passed except the existing worker-Lambda Trivy
   scan, which reports vulnerabilities in the bundled Lambda runtime/Go RIE
   base image. Merged with admin authorization; closed superseded Dependabot
   PRs and deleted their remote branches. Resume on the current Phase 5 capture
