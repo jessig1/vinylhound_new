@@ -303,7 +303,8 @@ export function detectCover(
                 ? "passed"
                 : "failed",
         };
-        if (trace.components.length < MAX_COMPONENT_TRACES) trace.components.push(entry);
+        if (trace.components.length < MAX_COMPONENT_TRACES)
+          trace.components.push(entry);
         // Each proposal consumes >=40 component pixels in one of two <=320px
         // passes: at most 5,120, independently of recording duration.
         if (detection) trace.proposals.push(entry);

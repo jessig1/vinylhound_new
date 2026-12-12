@@ -4,6 +4,9 @@ Date: 2026-09-30. Decision: **keep the diagnostic tooling**. Detector selection,
 thresholds, capture policy, and public default-off behavior remain unchanged.
 This completes D01's synthetic tooling check, not D02's real-camera baseline.
 
+After exporting a real recording, use [D02's private labeling and replay tools](CAPTURE_BASELINE_D02.md)
+to prepare verified presentation labels and compare the production decisions.
+
 ## Reproduce a failure privately
 
 1. Run the development web app with `CAPTURE_CANDIDATE_MODE_ENABLED=true` in

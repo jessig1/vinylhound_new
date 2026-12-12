@@ -1,5 +1,17 @@
 # Session handoff
 
+> **2026-10-01 D02 tooling:** private offline labeling, production detector/tracker
+> replay, trace alignment, and baseline scoring are implemented. See
+> `docs/CAPTURE_BASELINE_D02.md` and `npm run capture:d02`. Full checks (510 tests),
+> workspace builds, and a two-capture synthetic browser/CLI check pass. D02 remains
+> open: consented physical exports, verified labels, and the real corpus are pending.
+
+> **2026-10-01 capture review:** reviewed the new private `capture_test_d0.mp4`.
+> Blind Melon visibly triggers capture at about 2:19 with the inner artwork
+> selected; MF DOOM and other sleeves remain searching in sampled frames.
+> See `docs/CAPTURE_VIDEO_REVIEW_2026-10-01.md` for evidence and D02 recommendations.
+> D02 still needs raw recordings, verified labels, replay, and baseline scoring.
+
 > **2026-09-30 P5.1-D01:** local numeric decision diagnostics and bounded,
 > explicit raw detector-input export are implemented. See
 > `docs/CAPTURE_DIAGNOSTICS_D01.md` for operation and synthetic browser evidence.
@@ -124,7 +136,27 @@ the log.
 > No private images or labels exist yet; that is maintainer work outside the
 > repository. `npm run check` passed (428/428, +5 new scaffold tests).
 
-## Current state — updated 2026-09-30
+## Current state — updated 2026-10-01
+
+- **D02 tooling is available; the real baseline is pending.**
+  `scripts/capture/` now initializes private `.vhc` recordings into PNGs, draft
+  labels, and an offline annotation page; replays production detector/tracker
+  code from a recorded searching anchor; verifies selection, reset, and frozen
+  capture lineage; and emits private detail plus a sanitized aggregate summary.
+  It separates inner crops, wrong targets, pending inputs/captures, sampling
+  gaps, duplicates, replacement outcomes, and unknown labels. Synthetic data
+  cannot satisfy the physical corpus target. No `.vhc` exports were found in the
+  supplied context or Downloads/Videos; maintainer data/verification remain
+  necessary. `docs/CAPTURE_BASELINE_D02.md` has commands, labels, scoring limits,
+  and pending counts. The detector/tracker behavior and rollout status are unchanged.
+
+- **The new D0 video shows an inner-artwork capture, not validated sleeve
+  localization.** Blind Melon triggers at about 2:19; searching resumes before
+  MF DOOM enters, while oversized background-inclusive outlines misdirect
+  guidance on other frames. The October 1 review recommends paired D02 clips,
+  separate trigger/target/crop scores, stage-specific loss attribution, and
+  replay with known initial temporal state. This is qualitative screen evidence;
+  exact raw-input rejection causes and backend success remain unverified.
 
 - **P5.1-D01 diagnostic tooling is implemented and synthetically verified.**
   Development-only opt-in recording links frame IDs to component rejections,
@@ -3914,6 +3946,20 @@ DELETE` intended only to inspect response headers while manually verifying
 
 ## Resume point
 
+**Latest implementation (2026-10-01): finish D02's real-camera baseline using
+`docs/CAPTURE_BASELINE_D02.md`.** Collect consented D01 raw exports beginning with
+a searching view; run `npm run capture:d02 -- init <recording.vhc> <new-private-dir>`,
+annotate/verify the frames and presentation intervals, assemble the private corpus,
+then run `replay <corpus.json> <new-private-report-dir>`. Meet the planned physical
+denominators and review the stage-loss report before D03. Tooling and synthetic
+alignment are complete; raw physical recordings and labels were not available.
+
+**Latest review (2026-10-01): use `docs/CAPTURE_VIDEO_REVIEW_2026-10-01.md`
+to guide D02 data collection and scoring.** Include Blind Melon's inner-artwork
+capture and MF DOOM's oversized outline as regression cases. Preserve the D02
+minimum corpus, verify private labels, and replay exact D01 inputs from a known
+tracker state before changing detector behavior. No D02 completion is claimed.
+
 **Latest resume (2026-09-30): review D01 exports and begin P5.1-D02 from
 `docs/roadmap/p5.1-album-detection-iterations.md`.** D01's development diagnostic
 panel and private raw-input export now work; follow `docs/CAPTURE_DIAGNOSTICS_D01.md`
@@ -5070,6 +5116,43 @@ analysis-handler.ts`'s new timing lines end to end with a real (or synthetic)
   pricing changes or a new model is adopted.
 
 ## Session log
+
+- **2026-10-01 - Codex. Implemented D02 private baseline tooling.** Added bounded
+  D01 container/event validation, draft manifests, offline polygon annotation,
+  production detector/tracker replay with a recorded searching anchor and actual
+  delivery transitions, deterministic signatures, and per-presentation scoring.
+  Reports distinguish outer sleeves from inner artwork, missing proposals,
+  selection/veto/assessment losses, pending/ignored inputs, gaps, duplicates,
+  false captures, replacements, premature source frames, and success latency.
+  Private outputs refuse repository paths and existing destinations; duplicate
+  exports cannot inflate counts. Input/label/code hashes and revision/runtime
+  metadata support reproduction. Unverified/synthetic evidence cannot complete
+  the real baseline. Added `capture:d02`, typecheck/test inclusion, 16 focused
+  tests, and a browser-to-CLI check proving two generated captures, removal,
+  no held duplicate, frozen-frame alignment, and offline annotation. Updated
+  D02 report, testing/recording guides, README, roadmap progress, and handoff.
+  Verification: `npm run check` passed (52 files, 510 tests); `npm run build`
+  passed all workspaces; final Chromium 151.0.7922.34 synthetic/CLI check passed.
+  Corrected two existing Prettier failures in detector files without changing
+  behavior. Preserved earlier review changes, lockfile modifications, and the
+  pre-existing development `next-env.d.ts` content after the build. No real raw
+  exports were found in Downloads/Videos; physical corpus, maintainer labels,
+  accuracy evidence, and D02 completion remain pending. No provider calls or
+  public rollout changes were made.
+
+- **2026-10-01 - Codex. Reviewed the new D0 webcam screen recording.** Sampled
+  the 4m28.80s clip every five seconds and inspected the capture/removal interval
+  at one-second spacing, with representative full-resolution frames. Documented
+  Blind Melon's inner-artwork capture at about 2:19, rearming before MF DOOM,
+  wrong scene-wide outlines, and code-supported selection/proposal/guidance risks.
+  Added `docs/CAPTURE_VIDEO_REVIEW_2026-10-01.md` with concrete D02 corpus,
+  labeling, replay-state, and scoring recommendations. Private frames remain
+  outside git. No application behavior, formal recall, backend success, or D02
+  completion is claimed. Pre-existing `apps/web/next-env.d.ts` and lockfile
+  modifications were preserved. Verification: changed-document Prettier and
+  `git diff --check` passed. `npm run check` stopped at pre-existing formatting
+  failures in `cover-detector.ts` and `cover-detector.test.ts`; lint, typecheck,
+  and tests did not run. No application build was needed for this review.
 
 - **2026-09-10 - Codex.** Implemented P3.2 Task 1's opt-in automatic
   live-camera framing in `capture-session.tsx`. The environment-facing camera

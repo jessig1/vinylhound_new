@@ -21,8 +21,12 @@ CI should never require production secrets or make billable OpenAI calls. Provid
 
 For P5.1-D01's opt-in development diagnostics, private raw-frame exports,
 recording bounds, and synthetic replay/overhead checks, see the
-[local diagnostic guide](CAPTURE_DIAGNOSTICS_D01.md). D02's real-camera corpus
-and accuracy baseline remain pending.
+[local diagnostic guide](CAPTURE_DIAGNOSTICS_D01.md). D02's
+[private labeling and production replay tools](CAPTURE_BASELINE_D02.md) are
+available through `npm run capture:d02`; its real-camera corpus and accuracy
+baseline remain pending. `node --import tsx scripts/capture/verify-d02.ts`
+checks the generated browser recording, offline annotation, CLI, and replay
+alignment without backend services or provider calls.
 
 `CAPTURE_CANDIDATE_MODE_ENABLED=false` is the default; live camera capture
 uses a manual shutter. For local candidate-mode trials, set it to `true` in

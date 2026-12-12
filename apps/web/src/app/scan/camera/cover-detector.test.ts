@@ -44,7 +44,11 @@ describe("experimental cover geometry", () => {
       const trace = createDetectorTrace();
       expect(detectCover(frame, trace)).toEqual(detectCover(frame));
       expect(trace.components.length).toBeLessThanOrEqual(MAX_COMPONENT_TRACES);
-      expect(trace.selection.rankedIds.every(id => trace.proposals.some(proposal => proposal.id === id))).toBe(true);
+      expect(
+        trace.selection.rankedIds.every((id) =>
+          trace.proposals.some((proposal) => proposal.id === id),
+        ),
+      ).toBe(true);
       expect(
         Object.values(trace.rejectionCounts).reduce((sum, n) => sum + n, 0),
       ).toBe(trace.components.length + trace.omittedComponents);
