@@ -170,6 +170,7 @@ architecture changes before implementation.
 - [Public repository operations](docs/PUBLIC_REPOSITORY.md)
 - [Testing and AI evaluations](docs/TESTING.md)
 - [Private model evaluation runner](docs/EVALUATION.md)
+- [Private camera labeling and replay baseline](docs/CAPTURE_BASELINE_D02.md)
 - [Catalog source evaluation](docs/CATALOG_EVALUATION.md)
 - [Delivery roadmap](docs/ROADMAP.md)
 - [Phase 5 plan](docs/roadmap/phase-5-capture-ai-discovery.md)
