@@ -5051,6 +5051,12 @@ analysis-handler.ts`'s new timing lines end to end with a real (or synthetic)
 
 ## Session log
 
+- **2026-12-12 - Codex.** PR #46 landed on `main` after all applicable
+  checks passed. Its source branch was deleted and the manual Dependabot
+  run passed with an empty queue. Updated the delivery guide that landed
+  in PR #22 to name the development image publisher and the downstream
+  platform deployment workflow.
+
 - **2026-12-12 - Codex.** Restored formatting in the handoff on `main`,
   aligned branch protection and its settings script with emitted Actions check
   names, and added the discovery image scan to the required set. Updated the

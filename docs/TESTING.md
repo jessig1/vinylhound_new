@@ -167,12 +167,11 @@ base is supplied: inability to fetch that base fails the check. Initial pushes
 and manual development deployments without a previous-event SHA run full
 tests/builds and report the missing compatibility baseline explicitly.
 
-`ci.yml` supports `workflow_call`. Development deployment depends on that
-reusable workflow for the same caller commit, for both push and manual runs.
-The validation job has only `contents: read`; the deployment job alone receives
-OIDC permission and the development environment. This deliberately repeats CI
-on a main push so the deployment gate cannot race a separate workflow or use
-a successful result from a different commit. The public required check name
+`ci.yml` supports `workflow_call`. The **Build development images** workflow
+uses it to validate the same commit on a push to `main` or on manual dispatch.
+Validation has only `contents: read`. The image publishing job uses AWS OIDC
+and can dispatch deployment to `vinylhound-platform`. The reusable call gives
+the publisher a validation result for its own commit. The required PR check
 is `validate` from the CI workflow. GitHub documents
 the caller context and permission restrictions under
 [reusable workflows](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations).
