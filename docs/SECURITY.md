@@ -79,9 +79,14 @@ checks:
 Enable **Code scanning alerts**, **Secret scanning alerts**, **Dependabot
 alerts**, and **Dependabot security updates** in the repository's GitHub
 Security settings. CodeQL/Gitleaks findings then appear in the Security tab;
-Dependabot advisories appear there independently of workflow runs. Configure
-the protected `main` branch to require `CI / validate`, `Security / CodeQL`,
-`Security / Secret scan`, and `Security / Dependency review` before merging.
+Dependabot advisories appear there independently of workflow runs. The
+[repository settings script](../scripts/configure-github-repository.sh)
+requires the job names emitted by GitHub Actions on `main`: `validate`,
+`CodeQL`, `Secret scan`, `Dependency review`, `Terraform validate`, and all four
+`Container build and scan (...)` jobs. GitHub's UI groups these jobs under
+workflow names, while branch protection matches their unprefixed check names.
+The rules bind those checks to the GitHub Actions app and require an up-to-date
+base.
 `dependabot.yml` checks npm dependencies weekly. The
 [`Merge verified Dependabot updates` workflow](../.github/workflows/dependabot-merge.yml)
 uses the existing PR checks and `main` branch protection to squash merge

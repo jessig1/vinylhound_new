@@ -126,10 +126,11 @@ the log.
 
 ## Current state — updated 2026-09-29
 
-- **Dependabot merge workflow prepared (2026-12-12).** The workflow uses
-  existing PR checks and branch protection to merge verified npm updates into
-  `main`. GitHub's enabled automatic branch deletion cleans up merged branches.
-  The worker-Lambda image scan must pass for Dependabot PRs to merge.
+- **CI and Dependabot delivery (2026-12-12).** PR #46 combines the npm merge
+  workflow with the check-name, handoff formatting, and Lambda image fixes
+  needed for ordinary protected merges. The live `main` rules match the
+  emitted Actions job names and require all four image scans. GitHub deletes
+  source branches after merges.
 
 - **Automatic capture now has layered detection and actionable guidance.**
   Luminance plus RGB edges, strong/scene-adapted thresholds, four-side support,
@@ -3883,9 +3884,10 @@ DELETE` intended only to inspect response headers while manually verifying
 
 ## Resume point
 
-For Dependabot automation, review the workflow PR and confirm its first merge
-and branch deletion when an eligible Dependabot update passes the required
-checks. See [Security](SECURITY.md#github-security-automation) for the workflow.
+Confirm the first automated merge and branch deletion when an eligible
+Dependabot update passes the required checks. See
+[Security](SECURITY.md#github-security-automation) for the workflow and
+[Testing](TESTING.md#infrastructure-and-security) for Lambda image maintenance.
 
 **Current resume (2026-09-24): P4.4 Tasks 1-2 are complete; continue with
 Task 3.** Read the published samples and Task 2 exercise table before comparing
@@ -5030,6 +5032,13 @@ analysis-handler.ts`'s new timing lines end to end with a real (or synthetic)
   pricing changes or a new model is adopted.
 
 ## Session log
+
+- **2026-12-12 - Codex.** Restored formatting in the handoff on `main`,
+  aligned branch protection and its settings script with emitted Actions check
+  names, and added the discovery image scan to the required set. Updated the
+  AWS Node.js 22 Lambda base digest and pinned an Amazon Linux repository
+  release with the remaining OS fixes. PR #46 carries the repair, workflow,
+  and corresponding operations documentation. Related issue #23.
 
 - **2026-12-12 - Codex.** Added GitHub Actions automation to merge same-repository
   Dependabot npm updates after CI, security, and container checks. The merge job
