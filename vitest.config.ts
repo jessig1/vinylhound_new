@@ -9,6 +9,7 @@ export default defineConfig({
       "packages/**/*.test.ts",
       "apps/**/*.test.ts",
       "scripts/affected/**/*.test.ts",
+      "scripts/capture/**/*.test.ts",
     ],
   },
 });

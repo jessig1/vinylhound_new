@@ -35,6 +35,7 @@
     "scripts/metrics/**/*.ts",
     "scripts/concurrency/**/*.ts",
     "scripts/affected/**/*.ts",
+    "scripts/capture/**/*.ts",
     "eslint.config.mjs",
     "prettier.config.mjs",
     "vitest.config.ts"
