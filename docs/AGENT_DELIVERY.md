@@ -91,12 +91,22 @@ jessig1/vinylhound_new`. Use structured JSON when selecting runs and inspecting
    or missing runs leave delivery pending; investigate stuck/missing runs and
    file the failure or manual-action issue appropriate to the blocker.
 
-Currently CI, Security, and Platform run for PRs and pushes to `main`.
-Deploy development also runs on `main` pushes. A task-branch push alone does not
-trigger those PR workflows until a PR exists. Staging and production deployment
-are manual: do not activate cloud environments solely to make a docs PR green.
-Read `.github/workflows/` each time; this inventory is not a substitute for the
-actual triggers. Also check any required status checks outside Actions.
+CI, Security, and Platform run for PRs and pushes to `main`. A task-branch
+push triggers those PR workflows once a PR exists. On `main`, **Build development
+images** validates and publishes the development images when configured. It
+dispatches **Deploy development** in [vinylhound-platform](https://github.com/jessig1/vinylhound-platform)
+if the dispatch token is configured. Follow the platform run for the same
+application commit and image digests when a dispatch occurs. The old
+**Deploy development** workflow in the application repository is disabled.
+
+The Dependabot merge job runs separately after eligible PR checks finish, on
+an hourly schedule, or on manual dispatch. GitHub suppresses push-triggered
+workflows for merges made with its workflow token. See [Security](SECURITY.md#github-security-automation)
+for the automation and how to publish development images for those commits.
+
+Staging and production deployment are manual. Read the current workflow files
+and check any required results outside Actions. Cloud activation has its own
+operational gates.
 
 ## Pipeline failure issues
 
