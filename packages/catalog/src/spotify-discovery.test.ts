@@ -141,6 +141,34 @@ describe("createSpotifyDiscovery", () => {
     });
   });
 
+  it.each([
+    { requested: 12, sent: "10" },
+    { requested: 50, sent: "10" },
+    { requested: 4, sent: "4" },
+  ])(
+    "sends a Personal-compatible search limit ($requested → $sent)",
+    async ({ requested, sent }) => {
+      const { provider, calls } = createProvider((url) => {
+        if (url === TOKEN_URL) return jsonResponse(tokenBody);
+        if (Number(new URL(url).searchParams.get("limit")) > 10) {
+          return jsonResponse({ error: { message: "Invalid limit" } }, 400);
+        }
+        return jsonResponse({ artists: { items: [milesArtist] } });
+      });
+
+      const result = await provider.search({
+        query: "miles davis",
+        limit: requested,
+        userId,
+      });
+
+      const requests = calls.filter((url) => url !== TOKEN_URL);
+      expect(requests).toHaveLength(1);
+      expect(new URL(requests[0]!).searchParams.get("limit")).toBe(sent);
+      expect(result.artists[0]?.id).toBe(milesArtist.id);
+    },
+  );
+
   it("drops null entries and unusable placeholder release dates", async () => {
     const { provider } = createProvider((url) => {
       if (url === TOKEN_URL) return jsonResponse(tokenBody);
@@ -169,39 +197,81 @@ describe("createSpotifyDiscovery", () => {
     });
   });
 
-  it("collapses an artist's repeated per-market albums into one discography entry", async () => {
-    const { provider } = createProvider((url) => {
+  it("combines and deduplicates discography pages without changing their filters", async () => {
+    const { provider, calls } = createProvider((url) => {
       if (url === TOKEN_URL) return jsonResponse(tokenBody);
-      if (url.includes("/albums")) {
+      const { pathname, searchParams } = new URL(url);
+      if (!pathname.endsWith("/albums")) return jsonResponse(milesArtist);
+      if (Number(searchParams.get("limit")) > 10) {
+        return jsonResponse({ error: { message: "Invalid limit" } }, 400);
+      }
+      if (searchParams.get("offset") === "0") {
         return jsonResponse({
-          items: [
-            { ...kindOfBlueAlbum, images: [] },
-            { ...kindOfBlueAlbum, id: "3weenld61qoidwYuZ1GESA" },
-            {
-              ...kindOfBlueAlbum,
-              id: "4weenld61qoidwYuZ1GESA",
-              name: "Sketches of Spain",
-              release_date: "1960-07-18",
-            },
-          ],
+          items: [{ ...kindOfBlueAlbum, images: [] }, null],
+          next: `${BASE_URL}/artists/${milesArtist.id}/albums?offset=10&limit=10`,
         });
       }
-      return jsonResponse(milesArtist);
+      return jsonResponse({
+        items: [
+          { ...kindOfBlueAlbum, id: "3weenld61qoidwYuZ1GESA" },
+          {
+            ...kindOfBlueAlbum,
+            id: "4weenld61qoidwYuZ1GESA",
+            name: "Sketches of Spain",
+            release_date: "1960-07-18",
+          },
+        ],
+        next: null,
+      });
     });
 
     const { artist, albums } = await provider.getArtist({
-      artistId: "0kbYTNQb4Pb1rPbbaF0pT4",
+      artistId: milesArtist.id,
       userId,
     });
 
     expect(artist.name).toBe("Miles Davis");
-    expect(albums).toHaveLength(2);
-    // Newest first, and the duplicate that carried artwork wins.
-    expect(albums[0]?.title).toBe("Sketches of Spain");
-    expect(albums[1]).toMatchObject({
-      title: "Kind of Blue",
-      coverUrl: "https://i.test/kob-640.jpg",
+    expect(albums.map((album) => album.title)).toEqual([
+      "Sketches of Spain",
+      "Kind of Blue",
+    ]);
+    expect(albums[1]?.coverUrl).toBe("https://i.test/kob-640.jpg");
+    const albumCalls = calls
+      .map((url) => new URL(url))
+      .filter((url) => url.pathname.endsWith("/albums"));
+    expect(
+      albumCalls.map(({ searchParams }) => Object.fromEntries(searchParams)),
+    ).toEqual([
+      { include_groups: "album,single,compilation", limit: "10", offset: "0" },
+      { include_groups: "album,single,compilation", limit: "10", offset: "10" },
+    ]);
+  });
+
+  it("bounds discography lookups to five pages and reuses cached pages", async () => {
+    const { provider, calls } = createProvider((url) => {
+      if (url === TOKEN_URL) return jsonResponse(tokenBody);
+      const { pathname, searchParams } = new URL(url);
+      if (!pathname.endsWith("/albums")) return jsonResponse(milesArtist);
+      const offset = Number(searchParams.get("offset"));
+      return jsonResponse({
+        items: Array.from({ length: 10 }, (_, index) => ({
+          ...kindOfBlueAlbum,
+          id: String(offset + index).padStart(22, "0"),
+          name: `Release ${offset + index}`,
+        })),
+        next: `${BASE_URL}/artists/${milesArtist.id}/albums?offset=${offset + 10}&limit=10`,
+      });
     });
+
+    const input = { artistId: milesArtist.id, userId };
+    const results = await provider.getArtist(input);
+    expect(results.albums).toHaveLength(50);
+    expect(await provider.getArtist(input)).toEqual(results);
+    const offsets = calls
+      .map((url) => new URL(url))
+      .filter((url) => url.pathname.endsWith("/albums"))
+      .map(({ searchParams }) => searchParams.get("offset"));
+    expect(offsets).toEqual(["0", "10", "20", "30", "40"]);
   });
 
   it("reads label, barcode and tracks from an album lookup", async () => {

@@ -126,6 +126,12 @@ the log.
 
 ## Current state — updated 2026-10-01
 
+- **Spotify Discover compatibility (P3.3 Task 1 follow-up).** Search
+  requests use the Personal cap of 10 results per type on both tiers. Artist
+  discographies retain the 50-release browse window by fetching up to five
+  pages of 10, then deduplicating across pages. No public contract or provider
+  configuration changes.
+
 - **CI and Dependabot delivery (2026-12-12).** PR #46 combines the npm merge
   workflow with the check-name, handoff formatting, and Lambda image fixes
   needed for ordinary protected merges. The live `main` rules match the
@@ -3958,6 +3964,10 @@ DELETE` intended only to inspect response headers while manually verifying
 
 ## Resume point
 
+**Spotify compatibility follow-up:** review the PR and its GitHub checks.
+Local Discover smoke checks used simulated Spotify responses; live Spotify
+behavior was not exercised.
+
 Confirm the first automated merge and branch deletion when an eligible
 Dependabot update passes the required checks. See
 [Security](SECURITY.md#github-security-automation) for the workflow and
@@ -5133,6 +5143,12 @@ analysis-handler.ts`'s new timing lines end to end with a real (or synthetic)
   pricing changes or a new model is adopted.
 
 ## Session log
+
+- **2026-12-12 - Codex.** Followed up on P3.3 Task 1 by aligning Spotify
+  search and artist album requests with the documented request limits. The
+  regression tests rejected the old request sizes and passed after the fix.
+  Verified `npm run check` (514 tests), a discovery workspace build, and two
+  local Discover smoke checks with simulated Spotify (in-process and remote).
 
 - **2026-12-12 - Codex.** PR #46 landed on `main` after all applicable
   checks passed. Its source branch was deleted and the manual Dependabot
