@@ -83,15 +83,16 @@ gh api \
 {
   "required_status_checks": {
     "strict": true,
-    "contexts": [
-      "CI / validate",
-      "Security / CodeQL",
-      "Security / Secret scan",
-      "Security / Dependency review",
-      "Platform / Terraform validate",
-      "Platform / Container build and scan (web)",
-      "Platform / Container build and scan (worker)",
-      "Platform / Container build and scan (worker-lambda)"
+    "checks": [
+      {"context": "validate", "app_id": 15368},
+      {"context": "CodeQL", "app_id": 15368},
+      {"context": "Secret scan", "app_id": 15368},
+      {"context": "Dependency review", "app_id": 15368},
+      {"context": "Terraform validate", "app_id": 15368},
+      {"context": "Container build and scan (web)", "app_id": 15368},
+      {"context": "Container build and scan (worker)", "app_id": 15368},
+      {"context": "Container build and scan (worker-lambda)", "app_id": 15368},
+      {"context": "Container build and scan (discovery)", "app_id": 15368}
     ]
   },
   "enforce_admins": false,

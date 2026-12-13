@@ -294,6 +294,18 @@ the log.
     directory. A lowercase `c:\` working directory makes every test file fail
     with "reading 'config'".
 
+- **Spotify Discover compatibility (P3.3 Task 1 follow-up).** Search
+  requests use the Personal cap of 10 results per type on both tiers. Artist
+  discographies retain the 50-release browse window by fetching up to five
+  pages of 10, then deduplicating across pages. No public contract or provider
+  configuration changes.
+
+- **CI and Dependabot delivery (2026-12-12).** PR #46 combines the npm merge
+  workflow with the check-name, handoff formatting, and Lambda image fixes
+  needed for ordinary protected merges. The live `main` rules match the
+  emitted Actions job names and require all four image scans. GitHub deletes
+  source branches after merges.
+
 - **D02 tooling is available; the real baseline is pending.**
   `scripts/capture/` now initializes private `.vhc` recordings into PNGs, draft
   labels, and an offline annotation page; replays production detector/tracker
@@ -1441,6 +1453,24 @@ VALID`, 6/8 validated cleanly against real data — the other 2 hit genuine
   `docs/TESTING.md`'s CI reliability section for the policy and maintenance
   commands this PR established (LF checkout, Windows formatting/actionlint
   validation, Dependabot compiler-major exclusion).
+
+- **P2.1 Task 9 adds mandatory agent delivery rules (`p-2.1.9`).** The
+  maintainer requires issues for outstanding manual actions, a separate commit
+  and push per task, monitoring of the pushed commit's applicable Actions runs,
+  and actionable issues for failures. `AGENTS.md` now mandates
+  `docs/AGENT_DELIVERY.md`; `CLAUDE.md`, `CONTRIBUTING.md`, and P2.1 agree.
+  Commit subjects are exactly `p-<phase>.<milestone>.<task>`, with descriptions
+  in the body. Unplanned work without a roadmap home uses the reserved
+  `p-0.0.<issue-number>` maintenance namespace. Tracking and post-push evidence:
+  [issue #21](https://github.com/jessig1/vinylhound_new/issues/21) and its linked
+  delivery PR on `docs/agent-delivery-rules`. At document-authoring time the
+  push/Actions verification is pending; the agent must complete it before final
+  handoff and record the actual outcomes there. Local lint/typecheck and all
+  403 unit tests passed; changed-file formatting passed, and whole-repository
+  formatting passed with `--end-of-line auto` for this Windows checkout.
+  Existing manual issues are
+  reused, not recreated. This changes agent instructions only, not application
+  code or workflow automation; P4.2 Task 3 remains the next implementation task.
 
 - **Continuous-capture reliability research is complete; implementation was
   explicitly out of scope.** See
@@ -4133,6 +4163,15 @@ Separate follow-ups:
 
 Public automatic capture stays default-off.
 
+**Spotify compatibility follow-up:** review the PR and its GitHub checks.
+Local Discover smoke checks used simulated Spotify responses; live Spotify
+behavior was not exercised.
+
+Confirm the first automated merge and branch deletion when an eligible
+Dependabot update passes the required checks. See
+[Security](SECURITY.md#github-security-automation) for the workflow and
+[Testing](TESTING.md#infrastructure-and-security) for Lambda image maintenance.
+
 **Latest implementation (2026-10-01): finish D02's real-camera baseline using
 `docs/CAPTURE_BASELINE_D02.md`.** Collect consented D01 raw exports beginning with
 a searching view; run `npm run capture:d02 -- init <recording.vhc> <new-private-dir>`,
@@ -5398,11 +5437,37 @@ analysis-handler.ts`'s new timing lines end to end with a real (or synthetic)
   - **Not run.** The physical webcam session, the full four-browser matrix,
     and any billable analysis. Private recordings and frames stay outside git.
 
+- **2026-12-12 - Codex.** Followed up on P3.3 Task 1 by aligning Spotify
+  search and artist album requests with the documented request limits. The
+  regression tests rejected the old request sizes and passed after the fix.
+  Verified `npm run check` (514 tests), a discovery workspace build, and two
+  local Discover smoke checks with simulated Spotify (in-process and remote).
+
+- **2026-12-12 - Codex.** PR #46 landed on `main` after all applicable
+  checks passed. Its source branch was deleted and the manual Dependabot
+  run passed with an empty queue. Updated the delivery guide that landed
+  in PR #22 to name the development image publisher and the downstream
+  platform deployment workflow.
+
+- **2026-12-12 - Codex.** Restored formatting in the handoff on `main`,
+  aligned branch protection and its settings script with emitted Actions check
+  names, and added the discovery image scan to the required set. Updated the
+  AWS Node.js 22 Lambda base digest and pinned an Amazon Linux repository
+  release with the remaining OS fixes. PR #46 carries the repair, workflow,
+  and corresponding operations documentation. Related issue #23.
+
+- **2026-12-12 - Codex.** Added GitHub Actions automation to merge same-repository
+  Dependabot npm updates after CI, security, and container checks. The merge job
+  uses GitHub metadata, checks the current PR head at merge time, and relies on
+  the repository's automatic branch deletion. `npm run check` passed (480
+  tests), actionlint passed, and the merge script passed 12 simulated scenarios.
+  A live merge and branch deletion await an eligible Dependabot PR.
+
 - **2026-12-12 - Codex.** Consolidated the newest compatible open Dependabot
   updates (Next.js and `@next/env`, Zod, TypeScript tooling, Node types,
   Vitest, node-pg-migrate, AWS presigner, and lockfile transitive updates) in
-  PR #44. Local `npm run check` passed with 50 files/480 tests and `npm run
-build` passed. GitHub checks passed except the existing worker-Lambda Trivy
+  PR #44. Local `npm run check` passed with 50 files and 480 tests.
+  `npm run build` passed. GitHub checks passed except the existing worker-Lambda Trivy
   scan, which reports vulnerabilities in the bundled Lambda runtime/Go RIE
   base image. Merged with admin authorization; closed superseded Dependabot
   PRs and deleted their remote branches. Resume on the current Phase 5 capture

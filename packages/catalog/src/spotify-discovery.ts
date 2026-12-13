@@ -22,6 +22,12 @@ import {
   type GetDiscoveryArtistInput,
 } from "./discovery-provider.ts";
 
+// A single search request must work with Spotify Personal as well as Business.
+const SPOTIFY_SEARCH_MAX_LIMIT = 10;
+// Both tiers cap artist albums at 10 per request. Keep the 50-item browse window.
+const SPOTIFY_ARTIST_ALBUM_PAGE_SIZE = 10;
+const SPOTIFY_ARTIST_ALBUM_MAX_ITEMS = 50;
+
 const SpotifyIdSchema = z.string().regex(/^[A-Za-z0-9]{22}$/);
 
 const SpotifyImageSchema = z
@@ -112,7 +118,9 @@ const SpotifyAlbumDetailSchema = SpotifyAlbumSchema.extend({
   tracks: nullableItems(SpotifyTrackSchema).optional(),
 }).passthrough();
 
-const SpotifyArtistAlbumsSchema = nullableItems(SpotifyAlbumSchema);
+const SpotifyArtistAlbumsSchema = nullableItems(SpotifyAlbumSchema).extend({
+  next: z.string().nullish(),
+});
 
 const SpotifyTokenSchema = z
   .object({
@@ -308,13 +316,49 @@ export function createSpotifyDiscovery(
     return value;
   }
 
+  async function getArtistAlbums(id: string): Promise<DiscoveryAlbum[]> {
+    const albums: DiscoveryAlbum[] = [];
+    for (
+      let offset = 0;
+      offset < SPOTIFY_ARTIST_ALBUM_MAX_ITEMS;
+      offset += SPOTIFY_ARTIST_ALBUM_PAGE_SIZE
+    ) {
+      const payload = await cachedCall(
+        `artist-albums:${id}:${offset}`,
+        `/artists/${id}/albums`,
+        new URLSearchParams({
+          include_groups: "album,single,compilation",
+          limit: String(SPOTIFY_ARTIST_ALBUM_PAGE_SIZE),
+          offset: String(offset),
+        }),
+      );
+      const parsed = SpotifyArtistAlbumsSchema.safeParse(payload);
+      if (!parsed.success) {
+        throw new DiscoveryProviderError(
+          "invalid_response",
+          false,
+          "Spotify returned an unexpected artist response.",
+        );
+      }
+      for (const album of parsed.data.items ?? []) {
+        if (album) albums.push(...toAlbum(album));
+      }
+      // Use the next link only as a signal; keep requests on our configured endpoint.
+      if (!parsed.data.next) break;
+    }
+    return dedupeAlbums(albums);
+  }
+
   return {
     async search(input: DiscoverySearchInput): Promise<DiscoverySearchResults> {
       const query = input.query.trim();
       if (!query) {
         throw new TypeError("A discovery search needs a query.");
       }
-      const limit = Math.min(Math.max(input.limit ?? 10, 1), 50);
+      const limit = Math.min(
+        Math.max(input.limit ?? SPOTIFY_SEARCH_MAX_LIMIT, 1),
+        SPOTIFY_SEARCH_MAX_LIMIT,
+      );
       const type = input.type ?? "all";
       const types = type === "all" ? ["artist", "album", "track"] : [type];
 
@@ -352,21 +396,13 @@ export function createSpotifyDiscovery(
 
     async getArtist({ artistId }: GetDiscoveryArtistInput) {
       const id = requireSpotifyId(artistId, "artist");
-      const [artistPayload, albumsPayload] = await Promise.all([
+      const [artistPayload, albums] = await Promise.all([
         cachedCall(`artist:${id}`, `/artists/${id}`, new URLSearchParams()),
-        cachedCall(
-          `artist-albums:${id}`,
-          `/artists/${id}/albums`,
-          new URLSearchParams({
-            include_groups: "album,single,compilation",
-            limit: "50",
-          }),
-        ),
+        getArtistAlbums(id),
       ]);
 
       const parsedArtist = SpotifyArtistSchema.safeParse(artistPayload);
-      const parsedAlbums = SpotifyArtistAlbumsSchema.safeParse(albumsPayload);
-      if (!parsedArtist.success || !parsedAlbums.success) {
+      if (!parsedArtist.success) {
         throw new DiscoveryProviderError(
           "invalid_response",
           false,
@@ -382,11 +418,6 @@ export function createSpotifyDiscovery(
         );
       }
 
-      const albums = dedupeAlbums(
-        (parsedAlbums.data.items ?? []).flatMap((album) =>
-          album ? toAlbum(album) : [],
-        ),
-      );
       return { artist, albums };
     },
 

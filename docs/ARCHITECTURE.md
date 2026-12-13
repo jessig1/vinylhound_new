@@ -1,5 +1,10 @@
 # Architecture
 
+For a reviewer-oriented current-to-target set of C4-style, sequence, state,
+ERD, deployment, and evolution diagrams, see the
+[architecture package](architecture/README.md). This file remains the concise
+authoritative summary of the implemented application architecture.
+
 ## Decision summary
 
 VinylHound is a modular monolith with two processes: a Next.js web application

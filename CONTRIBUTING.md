@@ -46,9 +46,9 @@ checkout can still contain old CRLF files: run `npm run format` once and review
 the diff to normalize them; fresh checkouts use LF automatically.
 
 CI checks formatting on Linux and Windows and reports independent validation
-failures together. The required `CI / validate` result aggregates both jobs;
-development deployment runs the same validation before publishing images or
-obtaining AWS credentials. See [the CI maintenance notes](docs/TESTING.md#ci-reliability)
+failures together. The required `validate` check from CI aggregates both jobs.
+The development image workflow runs the same validation before obtaining AWS
+credentials or publishing images. See [the CI maintenance notes](docs/TESTING.md#ci-reliability)
 for workflow checks and dependency-upgrade policy.
 
 Run `npm run check:contracts` for any change under `packages/contracts` — it
@@ -77,6 +77,11 @@ tests require the local Compose services.
 - Branch from `main` and use a short descriptive name such as
   `fix/upload-timeout` or `docs/restore-runbook`.
 - Keep a pull request focused on one issue.
+- For numbered tasks, use the exact commit subject
+  `p-<phase>.<milestone>.<task>` (for example `p-4.2.3`) and put the description
+  and validation in the body. Preserve that subject when squash merging.
+  Agents follow the full [task-delivery procedure](docs/AGENT_DELIVERY.md),
+  including manual-task issues, pushing each task, and monitoring Actions.
 - Use a conventional-style pull-request title, for example
   `feat: add queue age alarm` or `fix: preserve signed upload headers`.
 - Link the issue or Discussion that established the scope.

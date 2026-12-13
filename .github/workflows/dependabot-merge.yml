@@ -1,0 +1,70 @@
+name: Merge verified Dependabot updates
+
+on:
+  workflow_run:
+    workflows: [CI, Platform, Security]
+    types: [completed]
+  schedule:
+    - cron: "37 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: dependabot-merge-main
+
+jobs:
+  merge:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: read
+      contents: write
+      pull-requests: write
+      statuses: read
+    steps:
+      # This job runs from main and uses GitHub metadata only. PR code runs
+      # separately in the existing CI, Platform, and Security workflows.
+      - name: Squash merge a verified dependency update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          candidates=$(gh pr list --base main --state open --author app/dependabot \
+            --limit 100 --json number,author,headRefName,headRefOid,isCrossRepository,isDraft,mergeStateStatus \
+            --jq '[.[] | select(.author.login == "app/dependabot" and
+              (.headRefName | startswith("dependabot/")) and
+              (.isCrossRepository | not) and (.isDraft | not) and
+              .mergeStateStatus == "CLEAN")] | sort_by(.number) | .[] | [.number, .headRefOid] | @tsv')
+
+          while IFS=$'\t' read -r number head; do
+            [[ -n "$number" ]] || continue
+
+            files=$(gh api --paginate "repos/$GH_REPO/pulls/$number/files" \
+              --jq '.[] | .filename, (.previous_filename // empty)')
+            if [[ -z "$files" ]] || grep -qEv '^(package(-lock)?\.json|(apps|packages)/[^/]+/package\.json)$' <<< "$files"; then
+              echo "PR #$number changes files outside the npm update scope and needs manual review."
+              continue
+            fi
+
+            checks=$(gh pr checks "$number" --json workflow,name,bucket,state)
+            if ! jq -e '
+              all(.[]; .bucket == "pass" or .bucket == "skipping") and
+              any(.[]; .workflow == "CI" and .name == "validate" and .state == "SUCCESS") and
+              any(.[]; .workflow == "Platform" and .name == "Container build and scan (discovery)" and .state == "SUCCESS")
+            ' <<< "$checks" > /dev/null; then
+              echo "PR #$number is waiting for successful checks."
+              continue
+            fi
+
+            # GitHub rechecks branch protection and the expected head at merge
+            # time, then deletes the source branch via repository settings.
+            gh pr merge "$number" --squash --match-head-commit "$head"
+            break
+          done <<< "$candidates"
