@@ -1,5 +1,11 @@
 # Session handoff
 
+> **2026-12-13 PR #50 (Claude):** `main` merged into
+> `5.1-manual-first-capture`; checks passed on `8b8ab0c`. Not merged. Open
+> manual work: [device trial](https://github.com/jessig1/vinylhound_new/issues/51) and
+> [pre-deploy database check](https://github.com/jessig1/vinylhound_new/issues/52). Earlier commits on this branch
+> predate the `p-x.y.z` subject rule; use `p-5.1.4` if squash-merging.
+
 > **2026-12-13 stale saved batch (Claude):** after the local data reset, the
 > maintainer's browser still held the deleted batch id, so five new captures
 > failed with 404 and their unsent photos were lost on restart. The capture
