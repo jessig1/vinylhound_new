@@ -50,6 +50,8 @@ export async function getAccountExportForUser(
           sizeBytes: imageAssets.sizeBytes,
           checksumSha256: imageAssets.checksumSha256,
           cropProvenance: imageAssets.cropProvenance,
+          captureMethod: imageAssets.captureMethod,
+          perceptualHash: imageAssets.perceptualHash,
           createdAt: imageAssets.createdAt,
           completedAt: imageAssets.completedAt,
           width: imageAssets.width,
@@ -156,6 +158,9 @@ export async function getAccountExportForUser(
       updatedAt: scan.updatedAt.toISOString(),
       submittedAt: scan.submittedAt ? scan.submittedAt.toISOString() : null,
       completedAt: scan.completedAt ? scan.completedAt.toISOString() : null,
+      markedWrongAt: scan.markedWrongAt
+        ? scan.markedWrongAt.toISOString()
+        : null,
     })),
     images: userImages.map((image) => ({
       id: image.id,
@@ -167,6 +172,8 @@ export async function getAccountExportForUser(
       sizeBytes: image.sizeBytes,
       checksumSha256: image.checksumSha256,
       cropProvenance: image.cropProvenance,
+      captureMethod: image.captureMethod,
+      perceptualHash: image.perceptualHash,
       createdAt: image.createdAt.toISOString(),
       completedAt: image.completedAt ? image.completedAt.toISOString() : null,
       width: image.width,

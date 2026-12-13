@@ -25,12 +25,27 @@ export default function PrivacyPage() {
           for identification and the cover preview. Manual captures and file
           uploads use the full photo for identification.
         </p>
+        <p>
+          With each scan we also record how the photo was captured (shutter,
+          automatic capture, or file upload) and a 64-bit fingerprint of the
+          image used for identification. The fingerprint lets us tell repeat
+          photos apart and link results to images without keeping extra copies;
+          it cannot be turned back into a picture.
+        </p>
         <h2>How we use and share it</h2>
         <p>
           A scan sends the image needed for identification to OpenAI through the
           server-side API. We use MusicBrainz only when you choose a catalog
           search; that search sends the artist and title you request, not your
           image. We do not sell collection or scan data.
+        </p>
+        <p>
+          When you confirm a scan or mark it wrong, we compare the suggested
+          album with what you saved to measure identification accuracy. You can
+          see your own results under Account &gt; Scan accuracy. To improve
+          capture and identification, the people who operate VinylHound can see
+          accuracy counts combined across all users; those counts never include
+          your album titles, photos, or image fingerprints.
         </p>
         <h2>Retention and your choices</h2>
         <p>

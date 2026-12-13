@@ -14,6 +14,15 @@ const OptionalNonEmptyStringSchema = z.preprocess(
   z.string().min(1).optional(),
 );
 
+// `.env.example` lists optional URLs as empty assignments (`KEY=`), and a
+// copied `.env` passes them through as "". Treat that as unset, exactly like
+// OptionalNonEmptyStringSchema, rather than as an invalid URL.
+const OptionalUrlSchema = z.preprocess(
+  (value) =>
+    typeof value === "string" && value.trim() === "" ? undefined : value,
+  z.url().optional(),
+);
+
 const InfrastructureConfigShape = {
   APP_URL: z.url(),
   DATABASE_URL: z.string().min(1),
@@ -34,7 +43,7 @@ const InfrastructureConfigShape = {
   // use (see @vinylhound/database's `roles.ts`), never a request path.
   SCAN_DATABASE_URL: z.string().min(1),
   CORE_DATABASE_URL: z.string().min(1),
-  S3_ENDPOINT: z.url().optional(),
+  S3_ENDPOINT: OptionalUrlSchema,
   S3_REGION: z.string().min(1),
   S3_BUCKET: z.string().min(1),
   S3_ACCESS_KEY_ID: OptionalNonEmptyStringSchema,
@@ -133,6 +142,18 @@ export const DevelopmentWebConfigSchema = z
     // users over HTTP instead of every request resolving to the same fixed
     // DEVELOPMENT_USER_ID. See scripts/benchmark/README.md.
     DEVELOPMENT_BENCH_USER_HEADER_ENABLED: BooleanStringSchema.default(false),
+    // ADR-0035: user IDs (comma-separated) allowed to see cross-user scan
+    // accuracy aggregates (counts only). Empty, the default, means nobody.
+    SCAN_STATS_OPERATOR_USER_IDS: z.preprocess(
+      (value) =>
+        typeof value === "string"
+          ? value
+              .split(",")
+              .map((id) => id.trim())
+              .filter(Boolean)
+          : (value ?? []),
+      z.array(z.uuid()).max(50),
+    ),
     CLERK_SECRET_KEY: OptionalNonEmptyStringSchema,
     NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: OptionalNonEmptyStringSchema,
     // Discovery (Spotify) is optional: unset credentials disable /discover
@@ -146,7 +167,7 @@ export const DevelopmentWebConfigSchema = z
     // each request with the shared secret (see @vinylhound/service-auth).
     // ADR-0025 scopes this to staging/production; development leaves both
     // empty on purpose.
-    DISCOVERY_SERVICE_URL: z.url().optional(),
+    DISCOVERY_SERVICE_URL: OptionalUrlSchema,
     DISCOVERY_SERVICE_SHARED_SECRET: OptionalNonEmptyStringSchema,
     ...OperationsConfigShape,
   })
@@ -246,14 +267,14 @@ export const QueueWorkerConfigSchema = z
     CORE_DATABASE_URL: z.string().min(1),
     QUEUE_DRIVER: z.enum(["bullmq", "sqs"]).default("bullmq"),
     REDIS_URL: OptionalNonEmptyStringSchema,
-    SQS_QUEUE_URL: z.url().optional(),
-    SQS_DEAD_LETTER_QUEUE_URL: z.url().optional(),
+    SQS_QUEUE_URL: OptionalUrlSchema,
+    SQS_DEAD_LETTER_QUEUE_URL: OptionalUrlSchema,
     // P4.2 Task 3 (ADR-0028): the two confirmation-pipeline queue hops,
     // parallel to SQS_QUEUE_URL above.
-    SQS_CONFIRMATION_PROCESSING_QUEUE_URL: z.url().optional(),
-    SQS_CONFIRMATION_PROCESSING_DEAD_LETTER_QUEUE_URL: z.url().optional(),
-    SQS_CONFIRMATION_COMPLETION_QUEUE_URL: z.url().optional(),
-    SQS_CONFIRMATION_COMPLETION_DEAD_LETTER_QUEUE_URL: z.url().optional(),
+    SQS_CONFIRMATION_PROCESSING_QUEUE_URL: OptionalUrlSchema,
+    SQS_CONFIRMATION_PROCESSING_DEAD_LETTER_QUEUE_URL: OptionalUrlSchema,
+    SQS_CONFIRMATION_COMPLETION_QUEUE_URL: OptionalUrlSchema,
+    SQS_CONFIRMATION_COMPLETION_DEAD_LETTER_QUEUE_URL: OptionalUrlSchema,
     SQS_MAX_RECEIVE_COUNT: z.coerce.number().int().min(1).max(20).default(5),
     SQS_VISIBILITY_TIMEOUT_SECONDS: z.coerce
       .number()
@@ -261,7 +282,7 @@ export const QueueWorkerConfigSchema = z
       .min(30)
       .max(900)
       .default(180),
-    S3_ENDPOINT: z.url().optional(),
+    S3_ENDPOINT: OptionalUrlSchema,
     S3_REGION: z.string().min(1),
     S3_BUCKET: z.string().min(1),
     S3_ACCESS_KEY_ID: OptionalNonEmptyStringSchema,

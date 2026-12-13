@@ -233,7 +233,17 @@ export const GetScanResponseSchema = z
     attempt: ScanAttemptSummarySchema.nullable(),
     candidates: z.array(ScanCandidateResultSchema).max(5),
     confirmation: ScanConfirmationSummarySchema.nullable(),
+    // ADR-0035: the user marked the suggestion as the wrong album.
+    suggestionWrong: z.boolean().optional(),
   })
+  .strict();
+
+export const ScanFeedbackRequestSchema = z
+  .object({ suggestionWrong: z.boolean() })
+  .strict();
+
+export const ScanFeedbackResponseSchema = z
+  .object({ scanId: z.string().uuid(), suggestionWrong: z.boolean() })
   .strict();
 
 export const MAX_SCANS_PER_PAGE = 50;
@@ -246,6 +256,11 @@ export const ScanListItemSchema = z
     createdAt: z.string().datetime(),
     completedAt: z.string().datetime().nullable(),
     topCandidate: ScanCandidateResultSchema.nullable(),
+    // The list query has always returned these two; declaring them keeps the
+    // strict server-side parse from rejecting every non-empty list.
+    thumbnailImageId: z.string().uuid().nullable().optional(),
+    confirmedList: z.enum(["collection", "wishlist"]).nullable().optional(),
+    suggestionWrong: z.boolean().optional(),
   })
   .strict();
 

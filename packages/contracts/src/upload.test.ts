@@ -19,6 +19,24 @@ describe("CreateImageUploadRequestSchema", () => {
     });
   });
 
+  it("accepts a declared capture method and rejects unknown ones", () => {
+    expect(
+      CreateImageUploadRequestSchema.parse({
+        ...upload,
+        captureMethod: "camera_shutter",
+      }).captureMethod,
+    ).toBe("camera_shutter");
+    expect(
+      CreateImageUploadRequestSchema.parse(upload).captureMethod,
+    ).toBeUndefined();
+    expect(
+      CreateImageUploadRequestSchema.safeParse({
+        ...upload,
+        captureMethod: "scanner",
+      }).success,
+    ).toBe(false);
+  });
+
   it("accepts a labeled physical-record view", () => {
     expect(
       CreateImageUploadRequestSchema.parse({ ...upload, viewType: "spine" }),

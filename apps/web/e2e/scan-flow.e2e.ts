@@ -92,6 +92,30 @@ test("resumes submission after refresh without reattaching an uploaded image", a
   expect(scanCreations).toBe(1);
 });
 
+test("replaces a saved batch that no longer exists", async ({ page }) => {
+  const stale = "00000000-0000-4000-8000-00000000dead";
+  await page.goto("/scan");
+  await page.evaluate((batchId) => {
+    localStorage.setItem(
+      "vinylhound.captureSession.v1",
+      JSON.stringify({
+        batchKey: "stale-session",
+        batchIds: [batchId],
+        records: [],
+      }),
+    );
+  }, stale);
+  await page.reload();
+  await page.setInputFiles(uploadInput, {
+    name: "cover.jpg",
+    mimeType: "image/jpeg",
+    buffer: coverJpeg,
+  });
+  await page.getByRole("button", { name: "Resume session" }).click();
+  await page.waitForURL(/\/scans\/batch\/[0-9a-f-]{36}/, { timeout: 30_000 });
+  expect(page.url()).not.toContain(stale);
+});
+
 test("concurrent full-batch errors share one rollover", async ({ page }) => {
   let rejected = 0;
   let batchCreations = 0;
@@ -225,7 +249,9 @@ test("uploads selected cover photos as independently trackable records", async (
   await page.getByRole("button", { name: "Start capture session" }).click();
 
   await page.waitForURL(/\/scans\/batch\/[0-9a-f-]{36}/, { timeout: 30_000 });
-  await expect(page.getByText("Matched")).toHaveCount(3, { timeout: 30_000 });
+  await expect(page.getByText("Suggested", { exact: true })).toHaveCount(3, {
+    timeout: 30_000,
+  });
   const firstScanId = await page
     .locator(".batch-scan-card")
     .first()
@@ -373,7 +399,9 @@ test("groups two front-cover photos into an independently trackable batch", asyn
 
   await page.waitForURL(/\/scans\/batch\/[0-9a-f-]{36}/, { timeout: 30_000 });
   await expect(page.getByRole("heading", { name: "2 records" })).toBeVisible();
-  await expect(page.getByText("Matched")).toHaveCount(2, { timeout: 30_000 });
+  await expect(page.getByText("Suggested", { exact: true })).toHaveCount(2, {
+    timeout: 30_000,
+  });
   await expect(
     page.getByText("All records in this batch have finished."),
   ).toBeVisible();
@@ -470,6 +498,52 @@ test("identifies a misnamed cover photo and confirms it into the collection", as
   await page.goto("/scans");
   await page.locator(`a.scan-row[href="/scans/batch/${finalBatchId}"]`).click();
   await expect(page.getByRole("heading", { name: "1 record" })).toBeVisible();
+
+  // A saved record can still be marked wrong, and the mark can be undone.
+  await page.goto(`/scans/${finalScanId}`);
+  await page.getByRole("button", { name: "Wrong album" }).click();
+  await expect(page.getByText("Recorded as the wrong album")).toBeVisible();
+  await page.goto("/scans");
+  await expect(page.getByText("Marked wrong").first()).toBeVisible();
+  await page.goto(`/scans/${finalScanId}`);
+  await page.getByRole("button", { name: "Undo wrong mark" }).click();
+  await expect(page.getByRole("button", { name: "Wrong album" })).toBeVisible();
+
+  // The list API returns saved and marked state, and parses it.
+  expect((await page.request.get("/api/v1/scans")).ok()).toBe(true);
+
+  // ADR-0035: confirming the unedited top suggestion counts as a match, and
+  // the operator section appears for the allowlisted development user.
+  await page.goto("/account/scan-accuracy");
+  await expect(
+    page.getByRole("heading", { name: "Scan accuracy" }),
+  ).toBeVisible();
+  const matchedRow = page
+    .locator(".settings-card")
+    .filter({ hasText: "Identification" })
+    .first()
+    .locator(".toggle-row")
+    .filter({ hasText: /^Matched/ });
+  expect(
+    Number(await matchedRow.locator("span").last().textContent()),
+  ).toBeGreaterThanOrEqual(1);
+  await expect(page.getByRole("heading", { name: "All users" })).toBeVisible();
+
+  // The export includes the image's capture signals, and no longer fails on
+  // the crop provenance every image row carries.
+  const exported = await page.request.get("/api/v1/account/export");
+  expect(exported.ok()).toBe(true);
+  const { images } = (await exported.json()) as {
+    images: Array<{
+      scanId: string;
+      captureMethod?: string;
+      perceptualHash?: string;
+    }>;
+  };
+  expect(images.find((image) => image.scanId === finalScanId)).toMatchObject({
+    captureMethod: "file_upload",
+    perceptualHash: expect.stringMatching(/^[0-9a-f]{16}$/),
+  });
 });
 
 test("empty library search can be cleared without changing sort", async ({

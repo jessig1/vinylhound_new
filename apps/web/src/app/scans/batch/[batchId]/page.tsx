@@ -17,6 +17,8 @@ import {
 
 import { createUuid } from "../../../../browser/uuid";
 import { CoverArt } from "../../../cover-art";
+import { setSuggestionWrong } from "../../../scan-feedback";
+import { scanStatusLabel } from "../../../scan-status";
 import { Icon } from "../../../ui";
 
 const ACTIVE_STATUSES = new Set(["awaiting_upload", "queued", "processing"]);
@@ -29,6 +31,7 @@ export default function BatchProgressPage() {
   const [loadingError, setLoadingError] = useState<string | null>(null);
   const [itemErrors, setItemErrors] = useState<Record<string, string>>({});
   const [pendingItems, setPendingItems] = useState<Record<string, boolean>>({});
+  const [wrongItems, setWrongItems] = useState<Record<string, boolean>>({});
   const [confirmedItems, setConfirmedItems] = useState<
     Record<string, LibraryList>
   >({});
@@ -135,6 +138,23 @@ export default function BatchProgressPage() {
           caught instanceof Error
             ? caught.message
             : "The retry could not be started.",
+      }));
+    } finally {
+      setPendingItems((current) => ({ ...current, [scanId]: false }));
+    }
+  }
+
+  async function markSuggestion(scanId: string, suggestionWrong: boolean) {
+    setPendingItems((current) => ({ ...current, [scanId]: true }));
+    setItemErrors((current) => ({ ...current, [scanId]: "" }));
+    try {
+      const marked = await setSuggestionWrong(scanId, suggestionWrong);
+      setWrongItems((current) => ({ ...current, [scanId]: marked }));
+    } catch (caught) {
+      setItemErrors((current) => ({
+        ...current,
+        [scanId]:
+          caught instanceof Error ? caught.message : "That could not be saved.",
       }));
     } finally {
       setPendingItems((current) => ({ ...current, [scanId]: false }));
@@ -277,7 +297,13 @@ export default function BatchProgressPage() {
       <section className="batch-scan-grid" aria-label="Scanned records">
         {batch.scans.map((scan) => (
           <BatchItemCard
-            confirmedList={confirmedItems[scan.scanId]}
+            confirmedList={
+              confirmedItems[scan.scanId] ?? scan.confirmedList ?? undefined
+            }
+            suggestionWrong={
+              wrongItems[scan.scanId] ?? scan.suggestionWrong ?? false
+            }
+            onMarkWrong={(wrong) => markSuggestion(scan.scanId, wrong)}
             error={itemErrors[scan.scanId]}
             key={scan.scanId}
             onCancel={() => cancelItem(scan.scanId)}
@@ -296,6 +322,8 @@ function BatchItemCard({
   scan,
   pending,
   confirmedList,
+  suggestionWrong,
+  onMarkWrong,
   error,
   onCancel,
   onConfirm,
@@ -304,6 +332,8 @@ function BatchItemCard({
   scan: BatchScanSummary;
   pending: boolean;
   confirmedList?: LibraryList;
+  suggestionWrong: boolean;
+  onMarkWrong: (wrong: boolean) => void;
   error?: string;
   onCancel: () => void;
   onConfirm: (list: LibraryList) => void;
@@ -311,12 +341,14 @@ function BatchItemCard({
 }) {
   const canCancel = ACTIVE_STATUSES.has(scan.status);
   const canRetry = RETRYABLE_STATUSES.has(scan.status);
-  const [showMismatchActions, setShowMismatchActions] = useState(false);
   const canConfirm =
     (scan.status === "identified" || scan.status === "needs_review") &&
     scan.topCandidate &&
-    !confirmedList;
-  const mismatchActionsId = `mismatch-actions-${scan.scanId}`;
+    !confirmedList &&
+    !suggestionWrong;
+  const canMark =
+    !!scan.topCandidate &&
+    (scan.status === "identified" || scan.status === "needs_review");
   const title = scan.topCandidate?.title ?? "Untitled scan";
 
   return (
@@ -333,7 +365,10 @@ function BatchItemCard({
       <div className="batch-scan-card__body">
         <div className="batch-scan-card__heading">
           <span className={`status ${statusTone(scan.status)}`}>
-            {statusLabel(scan.status)}
+            {scanStatusLabel(scan.status, {
+              confirmed: !!confirmedList,
+              suggestionWrong,
+            })}
           </span>
           {scan.topCandidate ? (
             <div className="batch-scan-card__identity">
@@ -375,34 +410,44 @@ function BatchItemCard({
               >
                 <Icon name="heart" size={16} /> Add to wishlist
               </button>
-              <button
-                aria-controls={mismatchActionsId}
-                aria-expanded={showMismatchActions}
-                className="text-button batch-scan-card__mismatch"
-                disabled={pending}
-                onClick={() => setShowMismatchActions((current) => !current)}
-                type="button"
-              >
-                This isn&apos;t a match
-              </button>
-              <div
-                className="batch-scan-card__mismatch-actions"
-                hidden={!showMismatchActions}
-                id={mismatchActionsId}
-              >
-                <Link className="secondary-button" href="/scan">
-                  Scan again
-                </Link>
-                <Link
-                  className="secondary-button"
-                  href={`/scans/${scan.scanId}?manual=1`}
-                >
-                  Enter details manually
-                </Link>
-              </div>
             </>
           ) : null}
-          {!canConfirm && !confirmedList ? (
+          {canMark && !suggestionWrong ? (
+            <button
+              className="text-button batch-scan-card__mismatch"
+              disabled={pending}
+              onClick={() => onMarkWrong(true)}
+              type="button"
+            >
+              Wrong album
+            </button>
+          ) : null}
+          {suggestionWrong ? (
+            <div className="batch-scan-card__mismatch-actions">
+              {confirmedList ? null : (
+                <>
+                  <Link className="secondary-button" href="/scan">
+                    Scan again
+                  </Link>
+                  <Link
+                    className="secondary-button"
+                    href={`/scans/${scan.scanId}?manual=1`}
+                  >
+                    Enter the right album
+                  </Link>
+                </>
+              )}
+              <button
+                className="text-button"
+                disabled={pending}
+                onClick={() => onMarkWrong(false)}
+                type="button"
+              >
+                Undo wrong mark
+              </button>
+            </div>
+          ) : null}
+          {!canConfirm && !confirmedList && !suggestionWrong ? (
             <Link className="text-button" href={`/scans/${scan.scanId}`}>
               View details
             </Link>
@@ -471,27 +516,6 @@ function toneFor(id: string) {
   let value = 0;
   for (const character of id) value = (value + character.charCodeAt(0)) % 997;
   return tones[value % tones.length]!;
-}
-
-function statusLabel(status: BatchScanSummary["status"]) {
-  switch (status) {
-    case "awaiting_upload":
-      return "Waiting for upload";
-    case "queued":
-      return "Queued";
-    case "processing":
-      return "Processing";
-    case "identified":
-      return "Matched";
-    case "needs_review":
-      return "Needs review";
-    case "unresolved":
-      return "No match";
-    case "failed":
-      return "Failed";
-    case "canceled":
-      return "Canceled";
-  }
 }
 
 function formatCost(estimatedCostUsd: number | null) {

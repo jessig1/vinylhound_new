@@ -8,6 +8,7 @@ const auditedRoutes = [
   { path: "/collection", name: "collection" },
   { path: "/wishlist", name: "wishlist" },
   { path: "/account", name: "account" },
+  { path: "/account/scan-accuracy", name: "scan accuracy" },
   { path: "/discover", name: "discover" },
   { path: "/favorites", name: "favorites" },
   { path: "/playlists", name: "playlists" },

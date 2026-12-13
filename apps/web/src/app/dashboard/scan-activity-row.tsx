@@ -14,6 +14,7 @@ import type { listScansForUser } from "@vinylhound/database";
 
 import { createUuid } from "../../browser/uuid";
 import { CoverArt } from "../cover-art";
+import { scanStatusLabel } from "../scan-status";
 import { Icon } from "../ui";
 
 export type ScanActivitySummary = Awaited<
@@ -133,7 +134,10 @@ export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
           ) : (
             <Icon name="clock" size={14} />
           )}
-          {scan.status === "canceled" ? "Dismissed" : statusLabel(scan.status)}
+          {scanStatusLabel(scan.status, {
+            confirmed: !!scan.confirmedList,
+            suggestionWrong: scan.suggestionWrong,
+          })}
         </span>
         <time dateTime={scan.createdAt}>
           {new Date(scan.createdAt).toLocaleDateString()}
@@ -184,29 +188,6 @@ export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
       ) : null}
     </div>
   );
-}
-
-function statusLabel(status: string) {
-  switch (status) {
-    case "awaiting_upload":
-      return "Waiting for upload";
-    case "queued":
-      return "Queued";
-    case "processing":
-      return "Processing";
-    case "identified":
-      return "Matched";
-    case "needs_review":
-      return "Needs review";
-    case "unresolved":
-      return "No match";
-    case "failed":
-      return "Failed";
-    case "canceled":
-      return "Canceled";
-    default:
-      return status;
-  }
 }
 
 function statusTone(status: string) {

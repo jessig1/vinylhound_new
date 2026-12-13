@@ -179,6 +179,47 @@ describe("DevelopmentWebConfigSchema", () => {
     expect(result.success).toBe(false);
   });
 
+  it("parses scan-stats operators from a comma-separated list, defaulting to none", () => {
+    expect(
+      DevelopmentWebConfigSchema.parse(baseEnv).SCAN_STATS_OPERATOR_USER_IDS,
+    ).toEqual([]);
+    expect(
+      DevelopmentWebConfigSchema.parse({
+        ...baseEnv,
+        SCAN_STATS_OPERATOR_USER_IDS: "",
+      }).SCAN_STATS_OPERATOR_USER_IDS,
+    ).toEqual([]);
+    expect(
+      DevelopmentWebConfigSchema.parse({
+        ...baseEnv,
+        SCAN_STATS_OPERATOR_USER_IDS:
+          " 00000000-0000-4000-8000-000000000001, 00000000-0000-4000-8000-000000000002 ",
+      }).SCAN_STATS_OPERATOR_USER_IDS,
+    ).toEqual([
+      "00000000-0000-4000-8000-000000000001",
+      "00000000-0000-4000-8000-000000000002",
+    ]);
+    expect(
+      DevelopmentWebConfigSchema.safeParse({
+        ...baseEnv,
+        SCAN_STATS_OPERATOR_USER_IDS: "not-a-user-id",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("treats empty discovery settings copied from .env.example as unset", () => {
+    const config = DevelopmentWebConfigSchema.parse({
+      ...baseEnv,
+      DISCOVERY_SERVICE_URL: "",
+      DISCOVERY_SERVICE_SHARED_SECRET: "",
+      S3_ENDPOINT: " ",
+    });
+
+    expect(config.DISCOVERY_SERVICE_URL).toBeUndefined();
+    expect(config.DISCOVERY_SERVICE_SHARED_SECRET).toBeUndefined();
+    expect(config.S3_ENDPOINT).toBeUndefined();
+  });
+
   it("defaults to no discovery service, keeping the in-process adapters", () => {
     const config = DevelopmentWebConfigSchema.parse(baseEnv);
 
@@ -282,6 +323,32 @@ describe("QueueWorkerConfigSchema", () => {
         REDIS_URL: "redis://localhost:6379",
       }).QUEUE_DRIVER,
     ).toBe("bullmq");
+  });
+
+  it("treats empty SQS URLs copied from .env.example as unset under BullMQ", () => {
+    const config = QueueWorkerConfigSchema.parse({
+      ...baseEnv,
+      REDIS_URL: "redis://localhost:6379",
+      SQS_QUEUE_URL: "",
+      SQS_DEAD_LETTER_QUEUE_URL: "",
+      SQS_CONFIRMATION_PROCESSING_QUEUE_URL: "",
+      SQS_CONFIRMATION_PROCESSING_DEAD_LETTER_QUEUE_URL: "",
+      SQS_CONFIRMATION_COMPLETION_QUEUE_URL: "",
+      SQS_CONFIRMATION_COMPLETION_DEAD_LETTER_QUEUE_URL: "",
+    });
+
+    expect(config.QUEUE_DRIVER).toBe("bullmq");
+    expect(config.SQS_QUEUE_URL).toBeUndefined();
+  });
+
+  it("still rejects a malformed optional URL", () => {
+    expect(
+      QueueWorkerConfigSchema.safeParse({
+        ...baseEnv,
+        REDIS_URL: "redis://localhost:6379",
+        SQS_QUEUE_URL: "not a url",
+      }).success,
+    ).toBe(false);
   });
 
   it("accepts SQS without a Redis URL", () => {

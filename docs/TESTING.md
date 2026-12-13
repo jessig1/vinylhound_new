@@ -29,30 +29,43 @@ checks the generated browser recording, offline annotation, CLI, and replay
 alignment without backend services or provider calls.
 
 `CAPTURE_CANDIDATE_MODE_ENABLED=false` is the default; live camera capture
-uses a manual shutter. For local candidate-mode trials, set it to `true` in
-the root `.env` and restart the web process. Do not enable public automatic
-capture until P5.2/P5.3's private detector/device and AI gates pass.
-Use the [P5.1 per-device gate sheet](CAPTURE_GATE_EVALUATION.md) to record
-physical camera results with counts and denominators. The first private webcam
-trial failed exploratory recall/crop checks; iPhone and Android have no scored
-results yet.
+uses a manual shutter. Since ADR-0034, the shutter is the dependable path in
+every mode:
 
-The layered detector now combines luminance and color edges, strong and
+- It sits on the viewfinder, and Space triggers it unless focus is on a
+  control.
+- Each press keeps the sharpest of a four-frame burst and uploads the full
+  frame.
+- The guide is square.
+- Every camera capture gets a flash, a thumbnail, a status announcement, and
+  a five-second Undo. During that window the record uploads but is not
+  submitted, so no analysis is queued. Finish scanning ends every open window. For local candidate-mode trials, set it to `true` in
+  the root `.env` and restart the web process. Do not enable public automatic
+  capture until P5.2/P5.3's private detector/device and AI gates pass.
+  Use the [P5.1 per-device gate sheet](CAPTURE_GATE_EVALUATION.md) to record
+  physical camera results with counts and denominators. The first private webcam
+  trial failed exploratory recall/crop checks; iPhone and Android have no scored
+  results yet.
+
+The layered detector combines luminance and color edges, strong and
 scene-adapted edge passes, four-side support, size/position/perspective checks,
-crop detail, and temporal stability. The camera shows **Cover edges**, **Framing**,
-**Image detail**, and hold-steady progress, with persistent instructions to move
-closer/back, center the cover, face the camera, improve edge contrast, or let
-focus settle. Amber dashed outlines are tentative; they do not authorize a
-capture. A larger incomplete sleeve boundary blocks a nested artwork crop.
-After a prolonged search, guidance suggests a contrasting background, avoiding
-reflections, and manual capture. Reflections are an advisory suggestion, not
-a measured glare classifier. Geometry still cannot prove an object is an album.
+crop detail, and temporal stability. A larger incomplete sleeve boundary blocks
+a nested artwork crop. Geometry still cannot prove an object is an album.
+
+Since ADR-0034, candidate mode outlines only a candidate that passed every
+check, and it shows hold-steady progress only while qualifying. Tentative
+amber outlines, the **Cover edges/Framing/Image detail** list, and geometric
+advice are no longer shown: the
+[replay](CAPTURE_REPLAY_RCA_2026-12-12.md) found they described wall objects
+and hand/background blobs. Use the D01 diagnostics panel to inspect
+rejections during development.
 
 Synthetic regression scenes cover weak-contrast and similar-luminance color
 boundaries, small and clipped sleeves, nested artwork, dark/light artwork,
 detail loss, noisy/gradient backgrounds, and multiple targets. The live-camera
-browser journey corrects a small cover and a clipped cover before automatic
-capture of a weak-contrast target. These are implementation checks; replay the
+browser journey checks that a small cover and a clipped cover get no outline,
+no geometric advice, and no capture, and that a weak-contrast target is still
+captured automatically. These are implementation checks; replay the
 original private webcam clip and collect physical phone trials before claiming
 that the reported real-camera misses are fixed.
 
@@ -66,9 +79,19 @@ with the non-billable e2e worker. Run the focused camera journey with:
 npm run test:e2e --workspace @vinylhound/web -- live-camera.e2e.ts
 ```
 
-The e2e environment explicitly enables candidate mode. Tests cover no-cover
-intervals, held covers, replacement/reintroduction, manual fallback, and stale
-encoding after pause. Passing these tests is not a real-camera accuracy claim.
+The e2e environment explicitly enables candidate mode. Tests cover:
+
+- no-cover intervals, held covers, and replacement/reintroduction;
+- manual fallback and stale encoding after pause;
+- with the worker unavailable: Space capture, Undo before submission (nothing
+  is submitted after the window), and Finish scanning during an open undo
+  window.
+
+Undo windows add about five seconds before each camera record submits, so
+journeys poll submission counts rather than waiting for fixed delays.
+`frame-sharpness.test.ts`, `capture-shortcuts.test.ts`, and the burst cases in
+`cover-camera.test.ts` cover sharpest-frame selection, snapshot release, and
+shortcut guards. Passing these tests is not a real-camera accuracy claim.
 P5.1 Task 3 uploads the accepted full camera frame and the exact local crop
 preview as private linked objects. Completion validates both before deriving
 the analysis and thumbnail images from the crop. Manual and file uploads still
@@ -97,6 +120,43 @@ certificates on first use. On Windows, the command limits mkcert to the
 operating system trust store because Java's protected certificate store can
 otherwise cause Next.js to fall back to HTTP. Confirm that the server prints
 an HTTPS URL.
+
+## Scan outcome signals (ADR-0035)
+
+Unit tests:
+
+- `scan-outcome.test.ts` covers name normalization (case, punctuation,
+  diacritics, "&", and a leading "the") and the five labels. A cosmetic edit
+  still counts as a match; a substantive title change counts as corrected.
+- `perceptual-hash.test.ts` covers hash stability across re-encoding and
+  resizing, separation of different artwork, and bit distance.
+- The contract tests cover the optional `captureMethod` upload field and the
+  export image fields. The latter includes a regression check that an
+  image's `cropProvenance` no longer makes the export fail.
+- The config tests cover the operator allowlist and empty optional URLs.
+
+`outcome-repository.integration.ts` builds attempts, candidates,
+confirmations, and dispositions directly, then checks the derived labels, the
+choice of identifying attempt, front-image capture signals, and the
+cross-user read. It deletes its scans afterwards.
+
+The scan-flow browser journey confirms an unedited top suggestion, checks
+`/account/scan-accuracy` (including the operator section; the e2e environment
+allowlists the development user), and asserts that the account export carries
+`file_upload` and a hash for the scan's image. The page is also in the axe
+audit.
+
+`migration-files.test.ts` fails when a SQL migration has a down section but no
+earlier `-- Up Migration` marker. node-pg-migrate 9.0.1 runs such a file
+entirely as "up", which silently undoes it; this happened to 024 on fresh
+databases and is repaired by 025.
+
+Database integration tests share the database named in `.env` with any running
+`npm run dev:worker`. That worker claims outbox rows every second, so
+outbox- and receipt-dispatch tests become flaky while it runs. Stop the
+worker, or point `DATABASE_URL`/`SCAN_DATABASE_URL`/`CORE_DATABASE_URL` at a
+freshly migrated scratch database. Run Vitest from an uppercase `C:\`
+working directory on this Windows checkout.
 
 ## Evaluation dataset
 

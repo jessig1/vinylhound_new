@@ -45,7 +45,7 @@ export default async function UsagePage() {
               <p>{summary.scanCount} total in this window</p>
             </div>
           </div>
-          <StatRow label="Matched" value={summary.outcomes.identified} />
+          <StatRow label="Suggested" value={summary.outcomes.identified} />
           <StatRow label="Needs review" value={summary.outcomes.needsReview} />
           <StatRow label="No match" value={summary.outcomes.unresolved} />
           <StatRow label="Failed" value={summary.outcomes.failed} />

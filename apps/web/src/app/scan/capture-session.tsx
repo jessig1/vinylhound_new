@@ -13,6 +13,7 @@ import {
   GetQuotaHeadroomResponseSchema,
   IMAGE_SNIFF_BYTE_LENGTH,
   type ImageMimeType,
+  type CaptureMethod,
   type CropProvenance,
   MAX_IMAGE_SIZE_BYTES,
   MAX_SCANS_PER_BATCH,
@@ -27,11 +28,12 @@ import { Icon } from "../ui";
 import {
   CoverCamera,
   encode,
-  freezeFrame,
+  freezeSharpestFrame,
   type CameraPhoto,
   type CameraFeedback,
 } from "./camera/cover-camera";
 import { captureGuidance } from "./camera/capture-guidance";
+import { isShutterKey } from "./camera/capture-shortcuts";
 import type { Corners } from "./camera/cover-detector";
 import { CaptureDiagnosticsPanel } from "./camera/capture-diagnostics-panel";
 
@@ -39,9 +41,24 @@ const UPLOAD_CONCURRENCY = 3;
 const CAPTURE_SESSION_STORAGE_KEY = "vinylhound.captureSession.v1";
 const MAX_PENDING_RECORDS = 20;
 const MAX_LOCAL_BYTES = 32 * 1024 * 1024;
+// A camera capture uploads at once but is not submitted (which queues billable
+// analysis) until this window passes, so Undo can still cancel it (ADR-0034).
+const UNDO_WINDOW_MS = 5_000;
 
 type ProcessingStage =
-  "hashing" | "preparing" | "uploading" | "validating" | "submitting";
+  | "hashing"
+  | "preparing"
+  | "uploading"
+  | "validating"
+  | "holding"
+  | "submitting";
+
+type LastCapture = {
+  clientId: string;
+  number: number;
+  preview: string;
+  undone: boolean;
+};
 
 type RecordStatus =
   "idle" | "needs-recapture" | "queued" | "processing" | "failed";
@@ -49,6 +66,7 @@ type RecordStatus =
 type SelectedImage = {
   file: File;
   preview: string;
+  captureMethod?: CaptureMethod;
   croppedPreview?: boolean;
   previewBytes?: number;
   crop?: {
@@ -157,6 +175,15 @@ export function CaptureSession({
   // immediately after calling setRecords. This ref is the reliable source
   // for "was that the last one" when deciding whether to auto-navigate.
   const pendingCountRef = useRef(0);
+  // Undo windows for camera captures: when each may be submitted, and how to
+  // end a window early (Finish scanning) while its record is waiting.
+  const holdUntilRef = useRef<Record<string, number>>({});
+  const holdReleaseRef = useRef<Record<string, () => void>>({});
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cameraCaptureCountRef = useRef(0);
+  const lastCaptureIdRef = useRef<string | null>(null);
+  const lastCapturePreviewRef = useRef<string | null>(null);
+  const captureShortcutRef = useRef<() => void>(() => {});
 
   const [records, setRecords] = useState<SessionRecord[]>([]);
   const [batchId, setBatchId] = useState<string | null>(null);
@@ -176,20 +203,24 @@ export function CaptureSession({
   const [cameraFeedback, setCameraFeedback] = useState<CameraFeedback | null>(
     null,
   );
-  const [cameraGuidance, setCameraGuidance] = useState(
-    "Show one front cover in the guide.",
-  );
   const [cameraRatio, setCameraRatio] = useState(4 / 3);
   const [cameraPauseReason, setCameraPauseReason] =
     useState<CameraPauseReason | null>(null);
-  const showCameraGuidance =
-    cameraState === "searching" ||
-    cameraState === "qualifying" ||
-    (cameraState === "waiting" &&
-      cameraFeedback !== null &&
-      !["ready", "searching", "searching_help", "moving"].includes(
-        cameraFeedback.reason,
-      ));
+  // True only while the experimental candidate detector is running; the
+  // shutter is always available either way (ADR-0034).
+  const [autoCapture, setAutoCapture] = useState(false);
+  const [lastCapture, setLastCapture] = useState<LastCapture | null>(null);
+  const [undoOpen, setUndoOpen] = useState(false);
+  const [captureFlash, setCaptureFlash] = useState(0);
+  const [captureAnnouncement, setCaptureAnnouncement] = useState("");
+  // Only a candidate that passed every check gets an outline: tentative
+  // geometry described hands and wall objects in real trials (ADR-0034).
+  const outlineReady =
+    cameraState === "capturing" ||
+    (cameraState === "qualifying" &&
+      cameraFeedback?.checks?.boundary === true &&
+      cameraFeedback.checks.framing &&
+      cameraFeedback.checks.detail);
 
   const refreshQuota = useRef(async () => {
     try {
@@ -260,9 +291,28 @@ export function CaptureSession({
       for (const record of recordsRef.current) {
         if (record.image) URL.revokeObjectURL(record.image.preview);
       }
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+      if (lastCapturePreviewRef.current)
+        URL.revokeObjectURL(lastCapturePreviewRef.current);
     },
     [],
   );
+
+  // Space is the keyboard shutter while the camera is live. The ref always
+  // holds the latest capture function, so the listener never goes stale.
+  useEffect(() => {
+    captureShortcutRef.current = () => void captureLiveCameraFrame();
+  });
+  useEffect(() => {
+    if (!isLiveCameraActive(cameraState)) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isShutterKey(event)) return;
+      event.preventDefault();
+      captureShortcutRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [cameraState]);
 
   useEffect(() => {
     const persisted = loadPersistedSession();
@@ -382,6 +432,7 @@ export function CaptureSession({
     setCameraCorners(null);
     setCameraFeedback(null);
     setCameraPauseReason(null);
+    setAutoCapture(false);
     setLiveCameraState("off");
   }
 
@@ -463,11 +514,6 @@ export function CaptureSession({
       cameraSessionRef.current = true;
       setCameraSessionActive(true);
       setCameraRatio(video.videoWidth / video.videoHeight || 4 / 3);
-      setCameraGuidance(
-        candidateCaptureEnabled && typeof Worker !== "undefined"
-          ? captureGuidance("searching")
-          : "Frame the cover, then choose Capture photo.",
-      );
       if (candidateCaptureEnabled && typeof Worker !== "undefined") {
         try {
           const camera = new CoverCamera(
@@ -479,7 +525,6 @@ export function CaptureSession({
               setLiveCameraState(feedback.phase);
               setCameraCorners(feedback.corners);
               setCameraFeedback(feedback);
-              setCameraGuidance(captureGuidance(feedback.reason));
             },
             (photo) => {
               if (requestId === cameraRequestRef.current)
@@ -488,22 +533,25 @@ export function CaptureSession({
             () => {
               if (requestId !== cameraRequestRef.current) return;
               coverCameraRef.current = null;
+              setAutoCapture(false);
               setCameraCorners(null);
               setCameraFeedback(null);
               setLiveCameraState("searching");
               setCameraError(
-                "Automatic capture is unavailable. You can capture a photo manually or upload one.",
+                "Automatic capture is unavailable. Use the shutter or upload a photo.",
               );
             },
             admitCameraPhoto,
           );
           coverCameraRef.current = camera;
           camera.start();
+          setAutoCapture(true);
         } catch {
           coverCameraRef.current?.stop();
           coverCameraRef.current = null;
+          setAutoCapture(false);
           setCameraError(
-            "Automatic capture is unavailable. You can capture a photo manually or upload one.",
+            "Automatic capture is unavailable. Use the shutter or upload a photo.",
           );
         }
       }
@@ -537,6 +585,7 @@ export function CaptureSession({
     record.image = {
       file: photo.file,
       preview: URL.createObjectURL(photo.preview),
+      captureMethod: photo.captureMethod,
       croppedPreview: photo.cropped,
       previewBytes: photo.preview.size,
       ...(photo.crop
@@ -557,7 +606,9 @@ export function CaptureSession({
         : {}),
     };
     pendingCountRef.current += 1;
+    holdUntilRef.current[record.clientId] = Date.now() + UNDO_WINDOW_MS;
     mutateRecords((current) => [...current, record]);
+    confirmCameraCapture(record.clientId, photo.preview);
     // Existing idempotent upload primitives handle accepted camera records;
     // the camera stays open while analysis runs, without per-record submission.
     void (async () => {
@@ -577,6 +628,60 @@ export function CaptureSession({
     })();
   }
 
+  /** Passive confirmation: no tap is required to keep a capture. */
+  function confirmCameraCapture(clientId: string, preview: Blob) {
+    cameraCaptureCountRef.current += 1;
+    const number = cameraCaptureCountRef.current;
+    // The record's own preview URL is revoked once it is submitted, so the
+    // viewfinder thumbnail keeps a separate URL for the most recent capture.
+    if (lastCapturePreviewRef.current)
+      URL.revokeObjectURL(lastCapturePreviewRef.current);
+    const url = URL.createObjectURL(preview);
+    lastCapturePreviewRef.current = url;
+    lastCaptureIdRef.current = clientId;
+    setLastCapture({ clientId, number, preview: url, undone: false });
+    setCaptureAnnouncement(`Photo ${number} captured.`);
+    setCaptureFlash((value) => value + 1);
+    if ("vibrate" in navigator) navigator.vibrate(40);
+    setUndoOpen(true);
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    undoTimerRef.current = setTimeout(() => setUndoOpen(false), UNDO_WINDOW_MS);
+  }
+
+  function undoLastCapture() {
+    if (!lastCapture || lastCapture.undone) return;
+    setCaptureAnnouncement(
+      `Photo ${lastCapture.number} removed. Press the shutter to capture again.`,
+    );
+    // removeRecord closes the undo window and marks the thumbnail undone.
+    void removeRecord(lastCapture.clientId);
+  }
+
+  /** Ends open undo windows so waiting records submit now. */
+  function releaseUndoWindows() {
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    setUndoOpen(false);
+    holdUntilRef.current = {};
+    for (const release of Object.values(holdReleaseRef.current)) release();
+  }
+
+  function waitForUndoWindow(clientId: string, signal: AbortSignal) {
+    const remaining = (holdUntilRef.current[clientId] ?? 0) - Date.now();
+    if (remaining <= 0 || signal.aborted) return Promise.resolve();
+    updateRecord(clientId, (item) => ({ ...item, stage: "holding" }));
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", done);
+        delete holdReleaseRef.current[clientId];
+        resolve();
+      };
+      const timer = setTimeout(done, remaining);
+      signal.addEventListener("abort", done, { once: true });
+      holdReleaseRef.current[clientId] = done;
+    });
+  }
+
   function admitCameraPhoto(bytes: number) {
     const localBytes = localFileBytes(recordsRef.current);
     if (
@@ -594,6 +699,7 @@ export function CaptureSession({
     cameraSessionRef.current = false;
     setCameraSessionActive(false);
     stopLiveCamera();
+    releaseUndoWindows();
     if (batchIdsRef.current.length && pendingCountRef.current === 0) {
       router.push(`/scans/batch/${batchIdsRef.current.at(-1)}`);
     }
@@ -611,18 +717,18 @@ export function CaptureSession({
       return;
     const video = cameraVideoRef.current;
     if (!video) return;
-    const source = freezeFrame(video);
-    if (!source) return;
-    if (!admitCameraPhoto(source.width * source.height * 4)) {
-      source.width = source.height = 0;
-      return;
-    }
     const generation = cameraRequestRef.current;
+    const stale = () => generation !== cameraRequestRef.current;
     manualEncodingRef.current = true;
     setLiveCameraState("capturing");
+    let source: HTMLCanvasElement | null = null;
     try {
+      source = await freezeSharpestFrame(video, { cancelled: stale });
+      // Admission failure pauses the camera, which also makes this stale.
+      if (!source || stale()) return;
+      if (!admitCameraPhoto(source.width * source.height * 4)) return;
       const blob = await encode(source);
-      if (generation !== cameraRequestRef.current) return;
+      if (stale()) return;
       if (!blob) throw new Error("Camera encoding failed");
       acceptCameraPhoto({
         file: new File([blob], `live-cover-${Date.now()}.jpg`, {
@@ -630,19 +736,21 @@ export function CaptureSession({
         }),
         preview: blob,
         cropped: false,
+        captureMethod: "camera_shutter",
       });
-      setLiveCameraState("waiting");
     } catch {
-      if (generation === cameraRequestRef.current) {
+      if (!stale())
         setCameraError(
           "The photo couldn't be captured. Try again or upload a photo.",
         );
-        setLiveCameraState("searching");
-      }
     } finally {
-      source.width = source.height = 0;
+      if (source) source.width = source.height = 0;
       encodingReservationRef.current = 0;
       manualEncodingRef.current = false;
+      // A shutter-only camera has no presentation to wait out: it is
+      // immediately ready for the next cover.
+      if (!stale() && cameraStateRef.current === "capturing")
+        setLiveCameraState("searching");
     }
   }
 
@@ -653,7 +761,11 @@ export function CaptureSession({
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    const image: SelectedImage = { file, preview: URL.createObjectURL(file) };
+    const image: SelectedImage = {
+      file,
+      preview: URL.createObjectURL(file),
+      captureMethod: "file_upload",
+    };
     const staleScanId = recordsRef.current.find(
       (record) => record.clientId === clientId,
     )?.scanId;
@@ -701,6 +813,12 @@ export function CaptureSession({
       (item) => item.clientId === clientId,
     );
     if (!record) return;
+    delete holdUntilRef.current[clientId];
+    if (lastCaptureIdRef.current === clientId) {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+      setUndoOpen(false);
+      setLastCapture((current) => current && { ...current, undone: true });
+    }
     queueRef.current = queueRef.current.filter(
       (item) => item.clientId !== clientId,
     );
@@ -746,6 +864,11 @@ export function CaptureSession({
     for (const record of recordsRef.current) {
       if (record.image) URL.revokeObjectURL(record.image.preview);
     }
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    setUndoOpen(false);
+    setLastCapture(null);
+    lastCaptureIdRef.current = null;
+    holdUntilRef.current = {};
     queueRef.current = [];
     for (const controller of Object.values(abortControllers.current)) {
       controller.abort();
@@ -953,6 +1076,9 @@ export function CaptureSession({
               mimeType: prepared.mimeType,
               sizeBytes: prepared.file.size,
               checksumSha256: prepared.checksumSha256,
+              ...(prepared.captureMethod
+                ? { captureMethod: prepared.captureMethod }
+                : {}),
               ...(prepared.crop
                 ? {
                     crop: {
@@ -1012,6 +1138,11 @@ export function CaptureSession({
         }));
       }
 
+      // Camera captures stay unsubmitted (no analysis queued) during their
+      // undo window; Undo aborts this wait and cancels the scan.
+      await waitForUndoWindow(clientId, controller.signal);
+      ensureCurrent();
+      delete holdUntilRef.current[clientId];
       updateRecord(clientId, (item) => ({ ...item, stage: "submitting" }));
       parseResponse(
         SubmitScanResponseSchema,
@@ -1049,6 +1180,35 @@ export function CaptureSession({
         // authoritative check at submit; refresh the banner rather than
         // silently retrying, so the user sees why and when it may clear.
         void refreshQuota();
+      }
+      if (
+        caught instanceof ApiRequestError &&
+        caught.code === "not_found" &&
+        !recordsRef.current.find((item) => item.clientId === clientId)?.scanId
+      ) {
+        // Creating a scan only reports not_found when the saved batch is gone
+        // (deleted data, or a different account in this browser). Forget the
+        // stale batches once and queue the record into a new one.
+        try {
+          if (batchIdsRef.current.includes(targetBatchId)) {
+            batchIdsRef.current = [];
+            setBatchIds([]);
+            setBatchId(null);
+            batchKeyRef.current = `capture-session-${createUuid()}`;
+            submittedCountRef.current = 0;
+            setSubmittedCount(0);
+          }
+          updateRecord(clientId, (item) => ({ ...item, batchId: null }));
+          const freshBatch =
+            batchIdsRef.current.at(-1) ?? (await createNextBatch());
+          if (current()) {
+            delete abortControllers.current[clientId];
+            enqueueRecords([clientId], freshBatch);
+          }
+          return;
+        } catch (batchError) {
+          failure = batchError;
+        }
       }
       if (
         caught instanceof ApiRequestError &&
@@ -1235,17 +1395,11 @@ export function CaptureSession({
               style={{ aspectRatio: cameraRatio }}
             >
               <video autoPlay muted playsInline ref={cameraVideoRef} />
-              {cameraCorners ? (
+              <span aria-hidden="true" className="live-camera__guide" />
+              {cameraCorners && outlineReady ? (
                 <svg
                   className="live-camera__outline"
-                  data-ready={
-                    cameraState === "capturing" ||
-                    (cameraFeedback?.checks?.boundary &&
-                      cameraFeedback.checks.framing &&
-                      cameraFeedback.checks.detail)
-                      ? "true"
-                      : "false"
-                  }
+                  data-ready="true"
                   viewBox="0 0 100 100"
                   preserveAspectRatio="none"
                   aria-hidden="true"
@@ -1260,61 +1414,75 @@ export function CaptureSession({
               <span
                 className={`live-camera__state live-camera__state--${cameraState}`}
               >
-                {liveCameraStateLabel(cameraState)}
+                {liveCameraStateLabel(cameraState, autoCapture)}
               </span>
+              {captureFlash ? (
+                <span
+                  aria-hidden="true"
+                  className="live-camera__flash"
+                  key={captureFlash}
+                />
+              ) : null}
+              {lastCapture ? (
+                <div
+                  className="live-camera__last"
+                  data-undone={lastCapture.undone ? "true" : "false"}
+                >
+                  {lastCapture.undone ? null : (
+                    <img alt="" src={lastCapture.preview} />
+                  )}
+                  <span>
+                    Photo {lastCapture.number}
+                    {lastCapture.undone ? " removed" : ""}
+                  </span>
+                  {undoOpen && !lastCapture.undone ? (
+                    <button
+                      aria-label={`Undo photo ${lastCapture.number}`}
+                      className="live-camera__undo"
+                      onClick={undoLastCapture}
+                      type="button"
+                    >
+                      Undo
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+              <button
+                aria-keyshortcuts="Space"
+                aria-label="Capture photo"
+                className="live-camera__shutter"
+                disabled={cameraState === "capturing"}
+                onClick={() => void captureLiveCameraFrame()}
+                type="button"
+              />
             </div>
             <p
               className="live-camera__guidance"
               aria-live="polite"
               aria-atomic="true"
             >
-              {showCameraGuidance
-                ? cameraGuidance
-                : liveCameraStateMessage(cameraState)}
+              {liveCameraGuidance(cameraState, autoCapture, cameraFeedback)}
             </p>
-            {cameraFeedback && showCameraGuidance ? (
-              <div className="live-camera__checks">
-                <ul aria-label="Automatic capture checks">
-                  {(
-                    [
-                      ["Cover edges", cameraFeedback.checks?.boundary],
-                      ["Framing", cameraFeedback.checks?.framing],
-                      ["Image detail", cameraFeedback.checks?.detail],
-                    ] as const
-                  ).map(([label, ready]) => (
-                    <li key={label} data-ready={ready ? "true" : "false"}>
-                      <span aria-hidden="true">{ready ? "✓" : "○"}</span>{" "}
-                      {label}: {ready ? "ready" : "checking"}
-                    </li>
-                  ))}
-                </ul>
-                <label>
-                  Hold steady
-                  <progress
-                    aria-label="Steady hold progress"
-                    max={1}
-                    value={cameraFeedback.progress ?? 0}
-                  />
-                </label>
-              </div>
+            <p className="visually-hidden" role="status">
+              {captureAnnouncement}
+            </p>
+            {autoCapture && cameraState === "qualifying" ? (
+              <label className="live-camera__hold">
+                Hold steady
+                <progress
+                  aria-label="Steady hold progress"
+                  max={1}
+                  value={cameraFeedback?.progress ?? 0}
+                />
+              </label>
             ) : null}
-            <p>
-              Automatic capture uploads your original photo and its cover crop;
-              the crop is used for analysis. Manual photos use the full image.
-              You review the results before saving a record.
+            <p className="live-camera__note">
+              {autoCapture
+                ? "Automatic captures upload your original photo and its cover crop; the crop is used for analysis. Shutter photos use the full image."
+                : "Photos upload privately and are analyzed in the background."}{" "}
+              Analysis starts a few seconds after each capture, so you can undo
+              a mistake. You review every result before saving a record.
             </p>
-            <div className="button-row">
-              <button
-                className="secondary-button"
-                disabled={cameraState === "capturing"}
-                onClick={() => void captureLiveCameraFrame()}
-                type="button"
-              >
-                {cameraState === "waiting"
-                  ? "Scan another copy"
-                  : "Capture photo"}
-              </button>
-            </div>
           </section>
         ) : null}
 
@@ -1541,10 +1709,10 @@ function localFileBytes(records: SessionRecord[]) {
   );
 }
 
-function liveCameraStateLabel(state: LiveCameraState) {
+function liveCameraStateLabel(state: LiveCameraState, autoCapture: boolean) {
   switch (state) {
     case "searching":
-      return "Looking for a cover";
+      return autoCapture ? "Looking for a cover" : "Ready";
     case "qualifying":
       return "Hold steady";
     case "capturing":
@@ -1558,20 +1726,28 @@ function liveCameraStateLabel(state: LiveCameraState) {
   }
 }
 
-function liveCameraStateMessage(state: LiveCameraState) {
+/**
+ * One instruction per state. Geometric advice (move closer/back, center,
+ * tilt, contrast) is deliberately absent: in real trials it described wall
+ * objects and hand/background blobs rather than the sleeve (ADR-0034).
+ */
+function liveCameraGuidance(
+  state: LiveCameraState,
+  autoCapture: boolean,
+  feedback: CameraFeedback | null,
+) {
+  if (state === "capturing") return "Saving your photo.";
+  if (!autoCapture)
+    return "Hold one cover in the square, then press the shutter or Space.";
   switch (state) {
-    case "searching":
-      return "Show one front cover in the guide.";
     case "qualifying":
-      return "Hold the cover steady while we select a clear photo.";
-    case "capturing":
-      return "Saving your photo.";
+      return captureGuidance(
+        feedback?.reason === "moving" ? "moving" : "ready",
+      );
     case "waiting":
-      return "Photo captured. Remove it, show a different cover, or scan another copy.";
-    case "off":
-      return "";
-    case "paused":
-      return "Live capture is paused.";
+      return "Captured. Show the next cover, or press the shutter to capture this one again.";
+    default:
+      return "Hold one cover in the square. Automatic capture is experimental; press the shutter or Space at any time.";
   }
 }
 
@@ -1596,7 +1772,11 @@ function createIdleRecord(file: File): SessionRecord {
   return {
     clientId: createUuid(),
     fileName: file.name || "Record photo",
-    image: { file, preview: URL.createObjectURL(file) },
+    image: {
+      file,
+      preview: URL.createObjectURL(file),
+      captureMethod: "file_upload",
+    },
     scanKey: `scan-${createUuid()}`,
     submitKey: `submit-${createUuid()}`,
     uploadKey: `upload-${createUuid()}`,
@@ -1643,6 +1823,8 @@ function stageLabel(stage: ProcessingStage | null) {
       return "Uploading…";
     case "validating":
       return "Validating…";
+    case "holding":
+      return "Uploaded · analysis starts shortly";
     case "submitting":
       return "Starting…";
     default:

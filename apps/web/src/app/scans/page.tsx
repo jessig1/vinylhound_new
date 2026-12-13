@@ -7,6 +7,7 @@ import { requireUserId } from "@/server/auth";
 import { getServerContext } from "@/server/context";
 
 import { CoverArt } from "../cover-art";
+import { scanStatusLabel } from "../scan-status";
 import { Icon } from "../ui";
 
 export const dynamic = "force-dynamic";
@@ -60,7 +61,10 @@ export default async function ScansPage() {
                   <p>{scan.topCandidate?.artist ?? "No candidate yet"}</p>
                 </div>
                 <span className={`status ${statusTone(scan.status)}`}>
-                  {statusLabel(scan.status)}
+                  {scanStatusLabel(scan.status, {
+                    confirmed: !!scan.confirmedList,
+                    suggestionWrong: scan.suggestionWrong,
+                  })}
                 </span>
                 <time dateTime={scan.createdAt}>
                   {new Date(scan.createdAt).toLocaleDateString()}
@@ -84,29 +88,6 @@ export default async function ScansPage() {
       )}
     </main>
   );
-}
-
-function statusLabel(status: string) {
-  switch (status) {
-    case "awaiting_upload":
-      return "Waiting for upload";
-    case "queued":
-      return "Queued";
-    case "processing":
-      return "Processing";
-    case "identified":
-      return "Matched";
-    case "needs_review":
-      return "Needs review";
-    case "unresolved":
-      return "No match";
-    case "failed":
-      return "Failed";
-    case "canceled":
-      return "Canceled";
-    default:
-      return status;
-  }
 }
 
 function statusTone(status: string) {

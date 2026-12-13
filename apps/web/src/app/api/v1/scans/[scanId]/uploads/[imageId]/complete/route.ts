@@ -8,6 +8,7 @@ import {
   getImageUploadForUser,
 } from "@vinylhound/database";
 import {
+  differenceHash,
   ImageValidationError,
   normalizeImage,
   StoredObjectTooLargeError,
@@ -119,6 +120,11 @@ export const POST = withRoute(
     ]);
     const normalizationPhaseDurationMs =
       Date.now() - normalizationPhaseStartedAt;
+    // ADR-0035: fingerprint exactly what the model will see. Best-effort: a
+    // hashing failure must never fail an otherwise valid upload.
+    const perceptualHash = await differenceHash(
+      normalized.analysis.bytes,
+    ).catch(() => null);
 
     const completed = await completeImageUpload(context.database.scan, {
       ...lookup,
@@ -128,6 +134,7 @@ export const POST = withRoute(
       analysisWidth: normalized.analysis.width,
       analysisHeight: normalized.analysis.height,
       thumbnailSizeBytes: normalized.thumbnail.sizeBytes,
+      perceptualHash,
     });
     // JSON.stringify'd as one call, not `console.info(prefix, obj)` — see
     // the comment on `logHttpEvent` in `@/server/http` for why: a

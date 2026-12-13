@@ -419,6 +419,7 @@ export async function getScanForUser(
       : null,
     candidates: candidates.map(toCandidateResult),
     confirmation,
+    suggestionWrong: scan.markedWrongAt !== null,
   };
 }
 
@@ -539,6 +540,7 @@ export async function listScanSummariesForUser(
         thumbnailImageId: thumbnail?.id ?? null,
         topCandidate: await getTopCandidateForScan(db, scan.id),
         confirmedList: confirmedListByScanId.get(scan.id) ?? null,
+        suggestionWrong: scan.markedWrongAt !== null,
       };
     }),
   );

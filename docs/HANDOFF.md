@@ -1,10 +1,85 @@
 # Session handoff
 
+> **2026-12-13 PR #50 (Claude):** `main` merged into
+> `5.1-manual-first-capture`; checks passed on `8b8ab0c`. Not merged. Open
+> manual work: [device trial](https://github.com/jessig1/vinylhound_new/issues/51) and
+> [pre-deploy database check](https://github.com/jessig1/vinylhound_new/issues/52). Earlier commits on this branch
+> predate the `p-x.y.z` subject rule; use `p-5.1.4` if squash-merging.
+
+> **2026-12-13 stale saved batch (Claude):** after the local data reset, the
+> maintainer's browser still held the deleted batch id, so five new captures
+> failed with 404 and their unsent photos were lost on restart. The capture
+> session now drops missing batches and creates a new one. Regression test in
+> `scan-flow.e2e.ts`.
+
+> **2026-12-13 wrong-album mark (Claude, branch `5.1-manual-first-capture`,
+> committed):** the maintainer's trial showed derived labels miss wrong
+> suggestions that are never corrected, and "Matched" read as confirmed.
+> Added a "Wrong album" mark (ADR-0035 amendment, migration 026), relabeled
+> "identified" as "Suggested", and reset the local dev database after a
+> backup to `.data/backups/`. `npm run check` (557 tests),
+> `check:contracts`, database integration (86, scratch database), and 36
+> browser tests passed.
+
+> **2026-12-12 scan outcome signals (Claude, ADR-0035, branch
+> `5.1-manual-first-capture`):**
+>
+> - **Feature.** Confirmations are labeled at read time (matched, near
+>   miss, corrected, missed, no candidates). Images record their capture
+>   method and a dHash fingerprint. `/account/scan-accuracy` shows per-user
+>   stats, plus a counts-only cross-user section for users in
+>   `SCAN_STATS_OPERATOR_USER_IDS`.
+> - **Pre-existing bugs fixed.** On fresh databases, node-pg-migrate 9.0.1
+>   ran migration 024 as add-then-drop, so every upload would fail there;
+>   025 adds the missing marker and repairs it. Account export also failed
+>   for every user with images.
+> - **Verification.** `npm run check` passed (57 files, 544 tests) and
+>   `npm run build` passed. The scan-flow, accessibility, and live-camera
+>   browser suites passed 36/36. Database integration passed 85/85 twice on
+>   an isolated, freshly migrated scratch database.
+
+> **2026-12-12 capture replay and ADR-0034 (Claude, branch
+> `5.1-manual-first-capture`):**
+>
+> - **Replay.** The three webcam screen recordings were replayed through the
+>   production detector with overlays removed; see
+>   `docs/CAPTURE_REPLAY_RCA_2026-12-12.md`. Result: 19 presentations of 8
+>   albums, 2 captures (both Blind Melon's inner panel), 0 sleeve captures.
+>   The sleeve's edge merged with hands and background in 15 of 15 annotated
+>   frames. Analysis was not the bottleneck.
+> - **Decision.** The maintainer accepted ADR-0034:
+>   - the manual-first shutter (subplan M01, implemented);
+>   - verified-only outlines;
+>   - D04 dropped;
+>   - D07 paired with D08a (an existing pretrained model, used zero-shot).
+> - **Verification.** `npm run check` passed (54 files, 521 tests) and
+>   `npm run build` passed. The live-camera browser journeys passed 10/10 on
+>   mobile Chromium. The physical webcam trial and the full browser matrix
+>   are not yet run.
+
 > **2026-12-12 dependency consolidation:** merged PR #44 with the newest
 > compatible Dependabot updates after local `npm run check` (480 tests) and
 > `npm run build`, plus green GitHub checks except the existing worker-Lambda
 > Trivy base-image vulnerability scan. Superseded Dependabot PRs and remote
 > branches were closed/deleted. `main` is clean at merge commit `628862a`.
+
+> **2026-10-01 D02 tooling:** private offline labeling, production detector/tracker
+> replay, trace alignment, and baseline scoring are implemented. See
+> `docs/CAPTURE_BASELINE_D02.md` and `npm run capture:d02`. Full checks (510 tests),
+> workspace builds, and a two-capture synthetic browser/CLI check pass. D02 remains
+> open: consented physical exports, verified labels, and the real corpus are pending.
+
+> **2026-10-01 capture review:** reviewed the new private `capture_test_d0.mp4`.
+> Blind Melon visibly triggers capture at about 2:19 with the inner artwork
+> selected; MF DOOM and other sleeves remain searching in sampled frames.
+> See `docs/CAPTURE_VIDEO_REVIEW_2026-10-01.md` for evidence and D02 recommendations.
+> D02 still needs raw recordings, verified labels, replay, and baseline scoring.
+
+> **2026-09-30 P5.1-D01:** local numeric decision diagnostics and bounded,
+> explicit raw detector-input export are implemented. See
+> `docs/CAPTURE_DIAGNOSTICS_D01.md` for operation and synthetic browser evidence.
+> D02's consented webcam corpus and verified labels are next; detector behavior
+> and public rollout gates remain unchanged.
 
 > **2026-09-28 P5.1 Task 1 implementation:** added candidate-based camera
 > capture with a bundled local worker, time-based tracking, best frozen frame
@@ -124,7 +199,106 @@ the log.
 > No private images or labels exist yet; that is maintainer work outside the
 > repository. `npm run check` passed (428/428, +5 new scaffold tests).
 
-## Current state — updated 2026-10-01
+## Current state — updated 2026-12-12
+
+- **Scan outcome signals (ADR-0035) are implemented on
+  `5.1-manual-first-capture`.**
+  - **Labels.** Computed in `packages/domain/src/scan-outcome.ts` from
+    existing confirmation, candidate, and attempt rows via
+    `outcome-repository.ts`. Nothing new is written.
+  - **Migration 025.** Adds nullable `capture_method` and `perceptual_hash`
+    to `scan.image_assets`. The browser declares the new optional
+    `captureMethod` upload field (frozen fixture added). Upload completion
+    hashes the normalized analysis image, best-effort.
+  - **Page.** `/account/scan-accuracy` is a server component like
+    Usage and cost, linked from Account. The operator section is gated only
+    by the config allowlist and shows counts only.
+  - **Privacy.** The notice, SECURITY, and API docs are updated.
+  - **Deferred.** Embeddings (P5.5), dismissal reasons, and a training
+    export into P5.3's manifest.
+- **Migration-marker bug (pre-existing, fixed).** node-pg-migrate 9.0.1 runs
+  a SQL file that has a `-- Down Migration` section but no `-- Up Migration`
+  marker entirely as "up", so its own down section undoes it.
+  - **Proven.** On a fresh scratch database, 024 left no `crop_provenance`
+    column, and every upload inserts that column.
+  - **Fix.** 024 and 025 now carry the marker. 025 restores
+    `crop_provenance` and its check if missing (repair path tested).
+    `migration-files.test.ts` guards future files.
+  - **Older environments.** Databases that applied 024 before the upgrade
+    (the maintainer's local one) were unaffected.
+  - **Before deploying.** Check whether staging, production, or development
+    recorded 024 without the column. 025 heals them on its next migration.
+- **Account-export bug (pre-existing, fixed).** Since ADR-0033 the
+  repository emitted `cropProvenance` for every image, but the strict
+  `AccountExportImageSchema` did not declare it, so `GET /account/export`
+  threw for any user with images. The schema now declares
+  `cropProvenance`, `captureMethod`, and `perceptualHash` as optional, with
+  frozen before/after fixtures.
+
+- **M01 manual-first capture is implemented on `5.1-manual-first-capture`
+  (ADR-0034).** It applies in every camera mode:
+
+  - The shutter sits on the viewfinder; Space also triggers it, except when
+    focus is on a control. In landscape viewfinders the shutter sits in the
+    band beside the square guide, so it never covers the sleeve.
+  - Each press keeps the sharpest frame of a four-shot burst and uploads the
+    full frame.
+  - The guide is square.
+  - Every camera capture gets a flash, a thumbnail, a status announcement,
+    and Undo for five seconds. During that window the record uploads but is
+    not submitted (a new "holding" stage). Undo cancels the scan, and Finish
+    scanning ends all windows.
+  - Candidate mode outlines only fully qualified candidates. It no longer
+    shows tentative amber outlines, the checks list, or geometric advice.
+
+  No contract, persistence, or backend change was made. Outstanding:
+
+  - **Physical trial.** A webcam session should confirm one press per album
+    (gate sheet, manual-shutter row).
+  - **Privacy follow-up.** An undone capture's private objects stay until
+    account deletion. Cancel deletes no objects, and abandoned cleanup covers
+    only `awaiting_upload` scans.
+
+- **Root cause of the failed webcam trials is established.**
+  `docs/CAPTURE_REPLAY_RCA_2026-12-12.md` combines a badge census of all three
+  recordings with an overlay-inpainted replay of 15 annotated frames.
+  - The production detector returned 0 ready verdicts.
+  - The sleeve's edge component reached the frame border in 15 of 15 frames.
+  - Removing the exterior localized the sleeve in 10 frames (IoU 0.92–0.97),
+    but only 5 reached ready; fingers failed the four-side gate.
+  - Six camera-sourced analyses all scored at least 0.90, including four
+    uncropped full frames.
+
+  The detection subplan is amended accordingly: M01 added, D04 dropped,
+  D05/D06 moved after detector selection, and D07 paired with D08a.
+
+- **Local environment fixes on the branch.**
+  - **`/scan` server error.** `.env.example` ships optional URLs as empty
+    assignments (`DISCOVERY_SERVICE_URL=`, `SQS_*_URL=`). A copied `.env`
+    passed `""`, which `z.url().optional()` rejects. With the maintainer's
+    current `.env`, the e2e server's `/scan` returned a server error (digest
+    726746332), and the e2e worker crashed at startup. The dev server reads
+    the same `.env`, but that path was not separately run.
+  - **Fix.** `packages/config` now treats empty optional URLs as unset
+    (`OptionalUrlSchema`: discovery, the six SQS URLs, and both S3 endpoints),
+    matching `OptionalNonEmptyStringSchema` and the schema's own comment.
+    Malformed URLs are still rejected. Three config tests were added.
+  - **Windows standalone `sharp`.** Next's standalone trace omits sharp's
+    libvips DLLs on Windows, so `apps/web/scripts/prepare-standalone.mjs` now
+    copies missing sharp library files for local e2e runs.
+  - **Analysis needs a running worker.** Manual browser trials need
+    `npm run dev:worker` alongside `npm run dev`. The real worker refuses to
+    start without `OPENAI_API_KEY` (`require-openai-key.ts`), which is empty
+    in the current local `.env`, so submitted scans stay `queued`. That was
+    observed 2026-12-12: 5 shutter captures sat queued with unpublished
+    outbox rows.
+    - The 156 other `queued` scans date from the 2026-09-24 benchmark. Their
+      outbox rows were published and their Redis queue is empty.
+    - No analysis reconciler re-publishes them, so starting a worker
+      analyzes only new submissions.
+  - **Vitest working directory.** Run Vitest from an uppercase `C:\` working
+    directory. A lowercase `c:\` working directory makes every test file fail
+    with "reading 'config'".
 
 - **Spotify Discover compatibility (P3.3 Task 1 follow-up).** Search
   requests use the Personal cap of 10 results per type on both tiers. Artist
@@ -3964,6 +4138,37 @@ DELETE` intended only to inspect response headers while manually verifying
 
 ## Resume point
 
+**Latest resume (2026-12-12, later, Claude): ADR-0035 scan outcome
+signals are implemented on `5.1-manual-first-capture`, alongside M01.**
+
+1. Review and merge the branch.
+2. Run `npm run db:migrate` everywhere: 025 also repairs 024 where needed.
+3. Set `SCAN_STATS_OPERATOR_USER_IDS` for the maintainer.
+
+Before deploying, check deployed databases for a missing `crop_provenance`.
+The ADR-0034 resume steps below still apply: the physical webcam trial, then
+the D02 corpus and the paired D07/D08a comparison.
+
+**Latest resume (2026-12-12, Claude): ADR-0034 re-sequenced P5.1 detection;
+M01 is implemented on branch `5.1-manual-first-capture`. That branch merges
+current `main` into `5.1-detector-improvement`.**
+
+1. Review and merge the branch.
+2. Run a physical webcam session with the shutter and record it in
+   `docs/CAPTURE_GATE_EVALUATION.md`.
+3. Continue D02's raw `.vhc` corpus as written. It now feeds one paired D07
+   (OpenCV) / D08a (an existing pretrained model, zero-shot sleeve presence
+   plus embedding change) comparison, not geometric tuning; D04 is dropped.
+4. Measure D08a's license, size, and on-phone latency before integration.
+   A full-frame automatic path needs D09 and an ADR-0033 revision.
+
+Separate follow-ups:
+
+- delete never-submitted undone captures' objects;
+- a versioned "no album visible" analysis outcome (ADR-0034 item 5).
+
+Public automatic capture stays default-off.
+
 **Spotify compatibility follow-up:** review the PR and its GitHub checks.
 Local Discover smoke checks used simulated Spotify responses; live Spotify
 behavior was not exercised.
@@ -5144,6 +5349,100 @@ analysis-handler.ts`'s new timing lines end to end with a real (or synthetic)
 
 ## Session log
 
+- **2026-12-13 - Claude. Wrong-album mark, status wording, data reset.**
+  Two of five trial suggestions looked wrong (covers without text, one at
+  0.96 confidence) but showed "Matched", and "Scan again" recorded nothing.
+  Added `PUT /scans/{scanId}/feedback`, `scans.marked_wrong_at` (026), the
+  `marked_wrong` label, review/batch controls with undo, and a shared status
+  label. Also fixed: the strict `ListScansResponseSchema` did not declare
+  `thumbnailImageId`/`confirmedList`, which the list query returns. At the
+  maintainer's request, cleared local scan, library, and catalog rows and
+  non-development users; backup in
+  `.data/backups/vinylhound-before-reset-2026-12-13.dump`. MinIO objects were
+  left in place. Third reported wrong result was not identified.
+
+- **2026-12-12 - Claude. ADR-0035 scan outcome signals and two
+  pre-existing bugs.** The maintainer asked to track whether each
+  identification matched and what the right answer was, and to correlate
+  images without storing them. They chose labels derived from confirmations,
+  an in-app page, and an operator cross-user view with a privacy-notice
+  update.
+  - **Feature.** Added ADR-0035; migration 025; the `captureMethod` contract
+    field and fixture; `differenceHash`/`hashDistance` (storage); the
+    domain labels and summary; the outcome repository; the
+    `SCAN_STATS_OPERATOR_USER_IDS` config; the `/account/scan-accuracy`
+    page and account links; the browser capture-method plumbing; the
+    privacy notice; and the API, SECURITY, TESTING, README, and roadmap
+    docs.
+  - **Bugs found while testing.**
+    - The local `vinylhound` database recorded 025 as applied without its
+      columns. That led to the migration-marker bug, which was proven on a
+      fresh scratch database and fixed in 024 and 025. The repair path was
+      tested on a scratch database, and the bogus 025 ledger row in the local
+      database was deleted and re-applied.
+    - The account export failed for any user with images; fixed with
+      contract fixtures.
+    - Integration tests were flaky on the shared database because the
+      maintainer's `npm run dev:worker` claims outbox rows. Confirmed by a
+      clean isolated scratch-database run (85/85, twice). Removed 18 test
+      scans left by early runs of the new integration test.
+  - **Verification.**
+    - `npm run check` passed: 57 files, 544 tests.
+    - `npm run build` passed.
+    - The scan-flow, accessibility (including `/account/scan-accuracy`),
+      and live-camera suites passed 36/36 on mobile Chromium.
+    - Database integration passed 85/85 twice on an isolated scratch
+      database. The shared database is flaky only while a dev worker runs.
+    - The fresh migration chain and 025's repair path were verified on
+      scratch databases, which were then dropped. Migration 025 is applied to
+      the maintainer's local `vinylhound` database.
+    - `npm run check:contracts` passed against `origin/main`. It reports, as
+      expected, that an old replica rejects `captureMethod` during a rolling
+      deploy.
+  - **Not run.** No deployed-environment checks; no billable analysis.
+
+- **2026-12-12 - Claude. Root-caused capture failures; ADR-0034 and M01.**
+  The maintainer asked for a root-cause analysis of capture reliability.
+  - **Investigation.** The private webcam recordings in `~/Videos` were
+    replayed locally; nothing was added to git. A badge-color census and an
+    overlay-inpainted replay through the unchanged `detectCover` were run on
+    15 hand-annotated frames; diagnostics matched the production verdict on
+    15 of 15. Recommended manual-first capture with an undo window and a
+    semantic trigger.
+  - **Branch and decisions.** Created `5.1-manual-first-capture` from
+    `5.1-detector-improvement` (Codex's D01/D02 work, found after the review)
+    and merged `main`. The `HANDOFF.md` conflict kept both sides, and the
+    merge brought in `main`'s Prettier break, fixed with Prettier. The
+    maintainer chose to amend the subplan rather than replace it.
+  - **Docs.** Added ADR-0034 and `docs/CAPTURE_REPLAY_RCA_2026-12-12.md`.
+    Updated ADR-0032 (amended), the ADR index, the subplan, the Phase 5
+    roadmap, the gate sheet, TESTING, README, SECURITY, and the original
+    capture plan.
+  - **Code.**
+    - New `frame-sharpness.ts` and `capture-shortcuts.ts`, with tests.
+    - `freezeSharpestFrame` burst capture.
+    - Shutter, undo, and hold, plus verified-only outlines, in
+      `capture-session.tsx`.
+    - CSS for the square guide, shutter, flash, and thumbnail.
+    - Live-camera journeys rewritten or added.
+    - Windows sharp DLL copy in `prepare-standalone.mjs`.
+    - `OptionalUrlSchema` in `packages/config`, after the local `.env`
+      empty-URL values broke `/scan` and the e2e worker.
+  - **Correction.** Earlier chat figures (localization in 12 frames, 6
+    ready) were wrong; the recomputed 10 and 5 are documented.
+  - **Verification.**
+    - `npm run check` passed: 54 files, 521 tests, up from a 510 baseline.
+      Run it from an uppercase `C:\` working directory.
+    - `npm run build` passed all workspaces.
+    - `npm run test:e2e -- live-camera.e2e.ts` (mobile Chromium) passed 10/10.
+      The run needed the sharp and config fixes first; before them, every
+      journey failed on a `/scan` server error and missing DLLs. The Finish
+      journey completed in 1.7 s, so Finish ends the 5 s window rather than
+      waiting it out.
+    - The overlay layout was rendered in landscape and portrait viewfinders.
+  - **Not run.** The physical webcam session, the full four-browser matrix,
+    and any billable analysis. Private recordings and frames stay outside git.
+
 - **2026-12-12 - Codex.** Followed up on P3.3 Task 1 by aligning Spotify
   search and artist album requests with the documented request limits. The
   regression tests rejected the old request sizes and passed after the fix.
@@ -5179,6 +5478,43 @@ analysis-handler.ts`'s new timing lines end to end with a real (or synthetic)
   base image. Merged with admin authorization; closed superseded Dependabot
   PRs and deleted their remote branches. Resume on the current Phase 5 capture
   baseline work; no dependency-specific follow-up remains.
+
+- **2026-10-01 - Codex. Implemented D02 private baseline tooling.** Added bounded
+  D01 container/event validation, draft manifests, offline polygon annotation,
+  production detector/tracker replay with a recorded searching anchor and actual
+  delivery transitions, deterministic signatures, and per-presentation scoring.
+  Reports distinguish outer sleeves from inner artwork, missing proposals,
+  selection/veto/assessment losses, pending/ignored inputs, gaps, duplicates,
+  false captures, replacements, premature source frames, and success latency.
+  Private outputs refuse repository paths and existing destinations; duplicate
+  exports cannot inflate counts. Input/label/code hashes and revision/runtime
+  metadata support reproduction. Unverified/synthetic evidence cannot complete
+  the real baseline. Added `capture:d02`, typecheck/test inclusion, 16 focused
+  tests, and a browser-to-CLI check proving two generated captures, removal,
+  no held duplicate, frozen-frame alignment, and offline annotation. Updated
+  D02 report, testing/recording guides, README, roadmap progress, and handoff.
+  Verification: `npm run check` passed (52 files, 510 tests); `npm run build`
+  passed all workspaces; final Chromium 151.0.7922.34 synthetic/CLI check passed.
+  Corrected two existing Prettier failures in detector files without changing
+  behavior. Preserved earlier review changes, lockfile modifications, and the
+  pre-existing development `next-env.d.ts` content after the build. No real raw
+  exports were found in Downloads/Videos; physical corpus, maintainer labels,
+  accuracy evidence, and D02 completion remain pending. No provider calls or
+  public rollout changes were made.
+
+- **2026-10-01 - Codex. Reviewed the new D0 webcam screen recording.** Sampled
+  the 4m28.80s clip every five seconds and inspected the capture/removal interval
+  at one-second spacing, with representative full-resolution frames. Documented
+  Blind Melon's inner-artwork capture at about 2:19, rearming before MF DOOM,
+  wrong scene-wide outlines, and code-supported selection/proposal/guidance risks.
+  Added `docs/CAPTURE_VIDEO_REVIEW_2026-10-01.md` with concrete D02 corpus,
+  labeling, replay-state, and scoring recommendations. Private frames remain
+  outside git. No application behavior, formal recall, backend success, or D02
+  completion is claimed. Pre-existing `apps/web/next-env.d.ts` and lockfile
+  modifications were preserved. Verification: changed-document Prettier and
+  `git diff --check` passed. `npm run check` stopped at pre-existing formatting
+  failures in `cover-detector.ts` and `cover-detector.test.ts`; lint, typecheck,
+  and tests did not run. No application build was needed for this review.
 
 - **2026-09-10 - Codex.** Implemented P3.2 Task 1's opt-in automatic
   live-camera framing in `capture-session.tsx`. The environment-facing camera

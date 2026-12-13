@@ -7,6 +7,7 @@ import {
 import { CoverTracker, type CapturePhase } from "./cover-tracker";
 import { CaptureGuidance, type GuidanceReason } from "./capture-guidance";
 import type { CaptureDiagnostics } from "./capture-diagnostics";
+import { sharpness } from "./frame-sharpness";
 
 export type CameraFeedback = {
   phase: CapturePhase;
@@ -19,6 +20,8 @@ export type CameraPhoto = {
   file: File;
   preview: Blob;
   cropped: boolean;
+  /** ADR-0035: which capture path produced this photo. */
+  captureMethod: "camera_shutter" | "camera_auto";
   crop?: {
     corners: Corners;
     width: number;
@@ -96,9 +99,20 @@ export class CoverCamera {
       supersededFrameIds: [...this.frames.keys()],
     });
     this.diagnostics?.stop("manual_capture");
-    const source = freezeFrame(this.video);
-    if (!source) return;
+    // Release detector snapshots first so the burst stays within the
+    // two-snapshot bound, and hold automatic decisions until it finishes:
+    // receive() ignores results and schedule() skips sampling while encoding.
     this.releaseFrames();
+    this.encoding = true;
+    let source: HTMLCanvasElement | null;
+    try {
+      source = await freezeSharpestFrame(this.video, {
+        cancelled: () => this.stopped,
+      });
+    } finally {
+      this.encoding = false;
+    }
+    if (!source) return;
     await this.capture(source, null);
   }
 
@@ -302,6 +316,8 @@ export class CoverCamera {
         }),
         preview: preview ?? original,
         cropped: preview !== null,
+        // Only the automatic detector supplies corners; the shutter does not.
+        captureMethod: corners ? "camera_auto" : "camera_shutter",
         ...(preview && corners
           ? {
               crop: {
@@ -366,6 +382,74 @@ export function freezeFrame(video: HTMLVideoElement) {
   if (!context) return null;
   context.drawImage(video, 0, 0, canvas.width, canvas.height);
   return canvas;
+}
+
+/**
+ * Manual shutter (ADR-0034): sample a short burst after the press and keep
+ * the sharpest frame, because pressing often shakes the camera. At most two
+ * full-size snapshots exist at once. Returns null when cancelled or when the
+ * video never produced a frame; the caller owns and must release the result.
+ */
+export async function freezeSharpestFrame(
+  video: HTMLVideoElement,
+  {
+    frames = 4,
+    intervalMs = 80,
+    cancelled = () => false,
+  }: { frames?: number; intervalMs?: number; cancelled?: () => boolean } = {},
+): Promise<HTMLCanvasElement | null> {
+  const probe = document.createElement("canvas");
+  let best: { canvas: HTMLCanvasElement; score: number } | null = null;
+  try {
+    for (let index = 0; index < frames; index++) {
+      if (index)
+        await new Promise((resolve) => setTimeout(resolve, intervalMs));
+      if (cancelled()) break;
+      const source = freezeFrame(video);
+      if (!source) continue;
+      const score = centralSharpness(source, probe);
+      if (!best || score > best.score) {
+        if (best) best.canvas.width = best.canvas.height = 0;
+        best = { canvas: source, score };
+      } else {
+        source.width = source.height = 0;
+      }
+    }
+    if (best && cancelled()) {
+      best.canvas.width = best.canvas.height = 0;
+      return null;
+    }
+    return best?.canvas ?? null;
+  } finally {
+    probe.width = probe.height = 0;
+  }
+}
+
+/** Scores the central half of a frame, where a presented cover sits. */
+function centralSharpness(source: HTMLCanvasElement, probe: HTMLCanvasElement) {
+  const regionWidth = Math.max(3, Math.round(source.width / 2));
+  const regionHeight = Math.max(3, Math.round(source.height / 2));
+  const scale = Math.min(1, 320 / Math.max(regionWidth, regionHeight));
+  probe.width = Math.max(3, Math.round(regionWidth * scale));
+  probe.height = Math.max(3, Math.round(regionHeight * scale));
+  const context = probe.getContext("2d", { willReadFrequently: true });
+  if (!context) return 0;
+  context.drawImage(
+    source,
+    Math.round((source.width - regionWidth) / 2),
+    Math.round((source.height - regionHeight) / 2),
+    regionWidth,
+    regionHeight,
+    0,
+    0,
+    probe.width,
+    probe.height,
+  );
+  return sharpness(
+    context.getImageData(0, 0, probe.width, probe.height).data,
+    probe.width,
+    probe.height,
+  );
 }
 
 export function encode(canvas: HTMLCanvasElement) {
