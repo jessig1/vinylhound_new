@@ -21,6 +21,7 @@ import {
 
 import { createUuid } from "../../../browser/uuid";
 import { Icon } from "../../ui";
+import { setSuggestionWrong } from "../../scan-feedback";
 
 type Draft = {
   artist: string;
@@ -94,6 +95,7 @@ export default function ScanResultPage() {
   const [catalogPending, setCatalogPending] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [catalogSearched, setCatalogSearched] = useState(false);
+  const [markError, setMarkError] = useState<string | null>(null);
   const [pollVersion, setPollVersion] = useState(0);
   // P4.2 Task 3: a pending confirmation also has confirmedAt set (the
   // moment the user submitted it), so success-focus must wait for the
@@ -141,7 +143,11 @@ export default function ScanResultPage() {
                 ? draftFromCandidate(first)
                 : emptyDraft,
           );
-          setSelectedCandidateId(startManually ? null : (first?.id ?? null));
+          setSelectedCandidateId(
+            startManually || nextScan.suggestionWrong
+              ? null
+              : (first?.id ?? null),
+          );
           draftInitialized.current = true;
         }
         if (
@@ -188,6 +194,22 @@ export default function ScanResultPage() {
     setCatalogReference(null);
     setCatalogResults([]);
     setCatalogSearched(false);
+  }
+
+  async function markSuggestion(suggestionWrong: boolean) {
+    setMarkError(null);
+    try {
+      const marked = await setSuggestionWrong(scanId, suggestionWrong);
+      setScan((current) =>
+        current ? { ...current, suggestionWrong: marked } : current,
+      );
+      // Never leave the rejected suggestion one click away from being saved.
+      if (marked && !scan?.confirmation) enterManually();
+    } catch (caught) {
+      setMarkError(
+        caught instanceof Error ? caught.message : "That could not be saved.",
+      );
+    }
   }
 
   function enterManually() {
@@ -533,6 +555,25 @@ export default function ScanResultPage() {
               Scan another
             </Link>
           </div>
+          {scan.candidates.length ? (
+            <p>
+              {scan.suggestionWrong
+                ? "Recorded as the wrong album for scan accuracy. It stays in your library until you remove it. "
+                : null}
+              <button
+                className="text-button"
+                onClick={() => void markSuggestion(!scan.suggestionWrong)}
+                type="button"
+              >
+                {scan.suggestionWrong ? "Undo wrong mark" : "Wrong album"}
+              </button>
+            </p>
+          ) : null}
+          {markError ? (
+            <p className="form-error" role="alert">
+              {markError}
+            </p>
+          ) : null}
         </section>
       </main>
     );
@@ -602,7 +643,7 @@ export default function ScanResultPage() {
       <header className="page-heading scan-result-heading">
         <div>
           <p className="section-kicker">
-            {scan.status === "identified" ? "Strong match" : "Review needed"}
+            {scan.status === "identified" ? "Suggested match" : "Review needed"}
           </p>
           <h1>Check the match.</h1>
           <p>
@@ -641,6 +682,25 @@ export default function ScanResultPage() {
         </aside>
       ) : null}
 
+      {scan.suggestionWrong ? (
+        <aside className="scan-tip scan-tip--result" role="status">
+          <Icon name="info" size={20} />
+          <div>
+            <strong>Marked as the wrong album</strong>
+            <p>
+              Enter the right one below if you know it, or leave it here.{" "}
+              <button
+                className="text-button"
+                onClick={() => void markSuggestion(false)}
+                type="button"
+              >
+                Undo
+              </button>
+            </p>
+          </div>
+        </aside>
+      ) : null}
+
       {scan.attempt?.needsReviewReasons.length ? (
         <aside className="scan-tip scan-tip--result">
           <Icon name="info" size={20} />
@@ -661,15 +721,31 @@ export default function ScanResultPage() {
               </h2>
             </div>
             {scan.candidates.length ? (
-              <button
-                className="text-button"
-                onClick={enterManually}
-                type="button"
-              >
-                Enter manually
-              </button>
+              <span className="button-row">
+                {scan.suggestionWrong ? null : (
+                  <button
+                    className="text-button"
+                    onClick={() => void markSuggestion(true)}
+                    type="button"
+                  >
+                    Wrong album
+                  </button>
+                )}
+                <button
+                  className="text-button"
+                  onClick={enterManually}
+                  type="button"
+                >
+                  Enter manually
+                </button>
+              </span>
             ) : null}
           </div>
+          {markError ? (
+            <p className="form-error" role="alert">
+              {markError}
+            </p>
+          ) : null}
           {scan.candidates.length ? (
             <div className="candidate-list">
               {scan.candidates.map((candidate) => (

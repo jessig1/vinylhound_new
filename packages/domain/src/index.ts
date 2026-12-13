@@ -4,3 +4,4 @@ export * from "./provider-pricing.ts";
 export * from "./favorites.ts";
 export * from "./playlists.ts";
 export * from "./library-copies.ts";
+export * from "./scan-outcome.ts";

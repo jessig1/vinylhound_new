@@ -135,6 +135,17 @@ export const CropProvenanceSchema = z
   })
   .strict();
 
+/**
+ * How a scan image was captured (ADR-0035). Declared by the browser so
+ * accuracy can be compared across capture paths; absent for legacy and
+ * multi-view uploads, which report as unknown.
+ */
+export const CaptureMethodSchema = z.enum([
+  "camera_shutter",
+  "camera_auto",
+  "file_upload",
+]);
+
 export const CreateImageUploadRequestSchema = z
   .object({
     filename: z.string().trim().min(1).max(255),
@@ -143,6 +154,7 @@ export const CreateImageUploadRequestSchema = z
     sizeBytes: z.number().int().positive().max(MAX_IMAGE_SIZE_BYTES),
     checksumSha256: Sha256Schema,
     crop: CropProvenanceSchema.optional(),
+    captureMethod: CaptureMethodSchema.optional(),
   })
   .strict();
 
@@ -200,6 +212,7 @@ export const ApiErrorSchema = z
 
 export type ImageMimeType = z.infer<typeof ImageMimeTypeSchema>;
 export type CropProvenance = z.infer<typeof CropProvenanceSchema>;
+export type CaptureMethod = z.infer<typeof CaptureMethodSchema>;
 export type ImageViewType = z.infer<typeof ImageViewTypeSchema>;
 export type CreateImageUploadRequest = z.infer<
   typeof CreateImageUploadRequestSchema

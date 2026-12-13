@@ -1,5 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { CoverCamera, type CameraPhoto } from "./cover-camera";
+import {
+  CoverCamera,
+  freezeSharpestFrame,
+  type CameraPhoto,
+} from "./cover-camera";
 import type {
   CoverCandidate,
   DetectorFrame,
@@ -176,6 +180,8 @@ it.each(["stop", "manual", "failure"] as const)(
     if (action === "failure") h.worker.onerror();
     if (action === "manual") {
       const pending = h.camera.manual();
+      // The burst samples several frames before encoding the sharpest one.
+      await vi.waitFor(() => expect(h.encodings.length).toBeGreaterThan(0));
       h.encodings.forEach((resolve) => resolve());
       await pending;
       h.camera.stop();
@@ -227,4 +233,63 @@ it("links automatic capture and visible feedback to the frozen best frame", asyn
       }),
     }),
   );
+});
+
+function burstHarness(sharpFrame: number) {
+  const video = { readyState: 4, videoWidth: 64, videoHeight: 48 };
+  const sources: Array<{ width: number; height: number; token: number }> = [];
+  let presented = 0;
+  vi.stubGlobal("document", {
+    createElement: () => {
+      const canvas = {
+        width: 0,
+        height: 0,
+        token: 0,
+        getContext: () => ({
+          drawImage: (source: unknown) => {
+            if (source === video) {
+              canvas.token = ++presented;
+              sources.push(canvas);
+            } else {
+              canvas.token = (source as typeof canvas).token;
+            }
+          },
+          getImageData: () => {
+            const data = new Uint8ClampedArray(
+              canvas.width * canvas.height * 4,
+            );
+            // Only the designated frame has fine detail; the rest are flat (blurred).
+            if (canvas.token === sharpFrame)
+              for (let i = 0; i < data.length; i += 4)
+                data[i] = data[i + 1] = data[i + 2] = ((i / 4) % 7) * 30;
+            return { data };
+          },
+        }),
+      };
+      return canvas;
+    },
+  });
+  return { video: video as unknown as HTMLVideoElement, sources };
+}
+
+it("manual burst keeps the sharpest frame and releases every other snapshot", async () => {
+  const h = burstHarness(3);
+  const best = await freezeSharpestFrame(h.video, { intervalMs: 0 });
+  expect(h.sources).toHaveLength(4);
+  expect(best).toBe(h.sources[2]);
+  expect(h.sources.filter((source) => source.width > 0)).toEqual([
+    h.sources[2],
+  ]);
+});
+
+it("a cancelled burst returns nothing and releases its snapshots", async () => {
+  const h = burstHarness(1);
+  let calls = 0;
+  const best = await freezeSharpestFrame(h.video, {
+    intervalMs: 0,
+    cancelled: () => ++calls > 2,
+  });
+  expect(best).toBeNull();
+  expect(h.sources.length).toBeGreaterThan(0);
+  expect(h.sources.every((source) => source.width === 0)).toBe(true);
 });

@@ -25,6 +25,10 @@ export const BatchScanSummarySchema = z
     completedAt: z.string().datetime().nullable(),
     thumbnailImageId: z.string().uuid().nullable(),
     topCandidate: ScanCandidateResultSchema.nullable(),
+    // ADR-0035: lets the batch page distinguish a suggestion from a saved
+    // record, and a record the user marked wrong.
+    confirmedList: z.enum(["collection", "wishlist"]).nullable().optional(),
+    suggestionWrong: z.boolean().optional(),
   })
   .strict();
 

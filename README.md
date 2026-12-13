@@ -104,7 +104,16 @@ does not provide the browser camera and image hashing APIs.
 P5.1's experimental automatic cover capture is off by default. To try it
 locally, set `CAPTURE_CANDIDATE_MODE_ENABLED=true` in the root `.env` and
 restart the web server. Changing `.env.example` does not change a running
-server. With the flag off, the viewfinder asks you to use **Capture photo**.
+server. In every mode, the round shutter on the viewfinder (or Space) captures
+the sharpest of a short burst. Each capture can be undone for five seconds
+before analysis starts (ADR-0034).
+
+**Account → Scan accuracy** shows how often the suggested album matched what
+you saved, broken down by capture method and by model. Labels are derived
+from your confirmations (ADR-0035). To see cross-user counts, add your user
+ID to `SCAN_STATS_OPERATOR_USER_IDS` in `.env`; locally that is
+`DEVELOPMENT_USER_ID`. Run `npm run db:migrate` after pulling: migration 025
+adds the capture columns.
 See [the capture test guide](docs/TESTING.md#experimental-cover-capture-p51-task-1)
 for the current detector limitations.
 

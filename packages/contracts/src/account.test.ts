@@ -29,6 +29,56 @@ describe("AccountExportResponseSchema", () => {
     });
   });
 
+  it("accepts image crop provenance and capture signals, with or without them", () => {
+    const image = {
+      id: "00000000-0000-4000-8000-000000000003",
+      scanId: "00000000-0000-4000-8000-000000000002",
+      objectKey: "original",
+      filename: "live-cover.jpg",
+      viewType: "front",
+      mimeType: "image/jpeg",
+      sizeBytes: 1,
+      checksumSha256: "a".repeat(64),
+      createdAt: "2026-12-12T00:00:00.000Z",
+      completedAt: null,
+      width: null,
+      height: null,
+    } as const;
+    const exportWith = (images: unknown[]) =>
+      AccountExportResponseSchema.safeParse({
+        exportedAt: "2026-12-12T00:00:00.000Z",
+        account: {
+          id: "00000000-0000-4000-8000-000000000001",
+          createdAt: "2026-08-01T00:00:00.000Z",
+        },
+        batches: [],
+        scans: [],
+        images,
+        attempts: [],
+        confirmations: [],
+        libraryItems: [],
+        libraryCopies: [],
+        playlists: [],
+        playlistEntries: [],
+      }).success;
+    expect(exportWith([image])).toBe(true);
+    // Regression: the repository emits cropProvenance (often null) for every
+    // image; a strict schema without it rejected every image export.
+    expect(
+      exportWith([
+        {
+          ...image,
+          cropProvenance: null,
+          captureMethod: "camera_auto",
+          perceptualHash: "0f1e2d3c4b5a6978",
+        },
+      ]),
+    ).toBe(true);
+    expect(exportWith([{ ...image, perceptualHash: "not-a-hash" }])).toBe(
+      false,
+    );
+  });
+
   it("accepts a populated scan and confirmation", () => {
     const parsed = AccountExportResponseSchema.parse({
       exportedAt: "2026-08-31T00:00:00.000Z",

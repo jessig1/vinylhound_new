@@ -1,3 +1,8 @@
+-- Up Migration
+-- (Marker added 2026-12-12: without it, node-pg-migrate 9.0.1 runs the whole
+-- file, including the down section, as "up". Databases that applied this
+-- migration earlier are unaffected; 025 repairs any that recorded it without
+-- the column.)
 ALTER TABLE scan.image_assets
   ADD COLUMN crop_provenance jsonb;
 

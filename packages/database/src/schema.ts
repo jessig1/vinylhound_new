@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import type { CropProvenance } from "@vinylhound/contracts";
+import type { CaptureMethod, CropProvenance } from "@vinylhound/contracts";
 import {
   bigint,
   char,
@@ -234,6 +234,8 @@ export const scans = pgTable(
       .notNull(),
     submittedAt: timestamp("submitted_at", { withTimezone: true }),
     completedAt: timestamp("completed_at", { withTimezone: true }),
+    // ADR-0035: the user marked the suggestion as the wrong album.
+    markedWrongAt: timestamp("marked_wrong_at", { withTimezone: true }),
   },
   (table) => [
     uniqueIndex("scans_user_id_idempotency_key_unique").on(
@@ -347,6 +349,12 @@ export const imageAssets = pgTable(
     analysisWidth: integer("analysis_width"),
     analysisHeight: integer("analysis_height"),
     thumbnailSizeBytes: bigint("thumbnail_size_bytes", { mode: "number" }),
+    // ADR-0035: declared by the browser; null for legacy/multi-view uploads.
+    captureMethod: text("capture_method").$type<CaptureMethod>(),
+    // ADR-0035: 64-bit dHash of the normalized analysis image (16 hex digits),
+    // set best-effort at upload completion. Correlates outcomes with images
+    // without retaining pixels; never used to identify an album.
+    perceptualHash: char("perceptual_hash", { length: 16 }),
   },
   (table) => [
     uniqueIndex("image_assets_object_key_unique").on(table.objectKey),
@@ -371,6 +379,14 @@ export const imageAssets = pgTable(
     check(
       "image_assets_checksum_sha256_check",
       sql`${table.checksumSha256} ~ '^[0-9a-f]{64}$'`,
+    ),
+    check(
+      "image_assets_capture_method_check",
+      sql`${table.captureMethod} is null or ${table.captureMethod} in ('camera_shutter', 'camera_auto', 'file_upload')`,
+    ),
+    check(
+      "image_assets_perceptual_hash_check",
+      sql`${table.perceptualHash} is null or ${table.perceptualHash} ~ '^[0-9a-f]{16}$'`,
     ),
     check(
       "image_assets_dimensions_check",

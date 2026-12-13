@@ -61,6 +61,7 @@ check:contracts` proves the previous commit's consumers accept this tree's
 | ------ | -------------------------------------------- | --------------------------------------------- |
 | GET    | `/scans`                                     | List the user's scans, newest first           |
 | POST   | `/scans`                                     | Create a camera/single/batch scan shell       |
+| PUT    | `/scans/{scanId}/feedback`                   | Mark or unmark the suggestion as wrong        |
 | POST   | `/scans/{scanId}/uploads`                    | Request signed upload instructions            |
 | POST   | `/scans/{scanId}/uploads/{imageId}/complete` | Confirm upload and integrity metadata         |
 | GET    | `/scans/{scanId}/images/{imageId}/thumbnail` | Get a private, short-lived cover read URL     |
@@ -101,6 +102,13 @@ validates both byte streams and the geometry before deriving `analysis` and
 choice. With no crop, derivatives come from the full original as before.
 The source and crop remain linked in one `image_assets` row and are both
 removed on account deletion.
+
+An upload may also declare an optional `captureMethod`: `camera_shutter`,
+`camera_auto`, or `file_upload` (ADR-0035). Uploads without it (legacy and
+multi-view) store null and report as "unknown". Replaying an upload's
+idempotency key with a different capture method is a conflict, like any other
+changed field. Completion also stores a best-effort 64-bit perceptual hash of
+the normalized analysis image; a hashing failure never fails completion.
 
 Each requested upload declares a `viewType` (`front`, `back`, `spine`, `label`,
 `barcode`, `runout`, or `other`; defaults to `front` when omitted, preserving
@@ -205,7 +213,9 @@ confirmations, library items (including `favoritedAt`), library copies,
 playlists, and playlist entries, plus each stored image's `objectKey`. It has no side effects and needs no `Idempotency-Key`. An
 exported confirmation whose saved record was since removed carries
 `libraryItemId: null` and `list: null` (ADR-0018); the decision itself is
-still the user's data and is still exported.
+still the user's data and is still exported. Each exported image may include
+`cropProvenance`, `captureMethod`, and `perceptualHash` (ADR-0035); these are
+optional, so exports frozen without them remain valid.
 
 `DELETE /account` (ADR-0014) permanently deletes the account: `users` and
 every FK-cascaded row (`scans`, `image_assets`, `scan_attempts`,

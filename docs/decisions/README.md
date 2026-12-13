@@ -35,3 +35,5 @@ ADRs capture decisions that are expensive to reverse or easy to forget. Use the 
 - [ADR-0031: Split platform delivery into a dedicated repository](0031-platform-delivery-repository-split.md)
 - [ADR-0032: Cover candidate capture is local and experimental](0032-experimental-cover-candidate-capture.md)
 - [ADR-0033: Audited analysis crops for automatic captures](0033-audited-analysis-crops.md)
+- [ADR-0034: Manual-first camera capture; stop tuning geometric detection](0034-manual-first-capture-and-detector-resequencing.md)
+- [ADR-0035: Scan outcome signals and accuracy views](0035-scan-outcome-signals.md)

@@ -7,8 +7,21 @@ Album photos are user content. They may unintentionally include faces, addresses
 Automatic camera capture retains the full accepted frame privately, including
 its background, and a linked cover crop. The crop feeds analysis and the
 thumbnail; neither raw object has a public URL. A manually captured or uploaded
-photo uses its full image for analysis. Server derivatives strip metadata;
-uploaded originals may retain metadata supplied by the device or file.
+photo uses its full image for analysis. A camera capture uploads at once but is
+not submitted for analysis until its five-second undo window ends. Undo
+cancels the scan. As with any canceled scan, its private image objects have no
+public URL and remain stored until account deletion; deleting them on cancel is
+an open follow-up. Server derivatives strip metadata; uploaded originals may
+retain metadata supplied by the device or file.
+
+Each image row also records its capture method and a 64-bit perceptual hash
+of the analysis image (ADR-0035). The hash correlates repeat captures without
+retaining extra pixels and cannot reconstruct an image. Scan-accuracy views
+show each person only their own scans. Users listed in
+`SCAN_STATS_OPERATOR_USER_IDS` additionally see cross-user counts. That view
+never shows album titles, images, hashes, or per-user rows, and the
+allowlist check in application code is its only gate: the scan role's RLS
+policy permits whole-table reads.
 
 ## Baseline controls
 

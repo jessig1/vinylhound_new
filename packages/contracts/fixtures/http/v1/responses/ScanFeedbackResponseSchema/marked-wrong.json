@@ -1,0 +1,8 @@
+{
+  "frozenAt": "2026-12-13",
+  "origin": "ADR-0035 wrong-album mark.",
+  "value": {
+    "scanId": "00000000-0000-4000-8000-000000000002",
+    "suggestionWrong": true
+  }
+}

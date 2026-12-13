@@ -55,6 +55,9 @@ export function buildE2eEnv(): Record<string, string> {
     AUTH_MODE: "development",
     NEXT_PUBLIC_AUTH_MODE: "development",
     CAPTURE_CANDIDATE_MODE_ENABLED: "true",
+    // ADR-0035: let the development user see the operator aggregate view.
+    SCAN_STATS_OPERATOR_USER_IDS:
+      process.env.DEVELOPMENT_USER_ID ?? "00000000-0000-4000-8000-000000000001",
     // The four-browser matrix shares one synthetic user. Do not inherit a
     // personal .env budget that can exhaust its allowance partway through.
     // Quota behavior has explicit rejected-response fixtures in the tests.

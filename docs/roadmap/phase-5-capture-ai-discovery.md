@@ -20,9 +20,19 @@ The [album-detection iteration subplan](p5.1-album-detection-iterations.md)
 breaks the failed physical trials into discrete tasks D01-D12, with conditional
 D08a/D08b model experiments. Start with D01 diagnostics and D02 private replay,
 then repair selection, guidance, and tracking before comparing detectors.
-Each task defines dependencies, deliverables, and completion evidence. Tasks
-1-3 below describe implemented infrastructure; detector reliability remains
-open. Complete the subplan's evaluation before marking Task 4 passed.
+**Amended 2026-12-12 by
+[ADR-0034](../decisions/0034-manual-first-capture-and-detector-resequencing.md),
+after a [replay of the trial recordings](../CAPTURE_REPLAY_RCA_2026-12-12.md):**
+
+- The manual shutter is now the dependable path in every mode (subplan M01,
+  implemented). It uses a burst sharpest frame, Space, a square guide, and an
+  undo window before analysis.
+- Geometric selection repair (D04) is dropped.
+- D07 (OpenCV) and D08a (an existing pretrained model, zero-shot) run as one
+  comparison on D02's corpus, before guidance and tracking are refined.
+  Each task defines dependencies, deliverables, and completion evidence. Tasks
+  1-3 below describe implemented infrastructure; detector reliability remains
+  open. Complete the subplan's evaluation before marking Task 4 passed.
 
 - [x] **Task 1 (implementation; public rollout gated).** Replace whole-scene stillness triggering with album candidate tracking,
       quality selection, crop preview, removal/replacement rearming, and a
@@ -128,6 +138,9 @@ and link it here instead of running a duplicate evaluation.
 - [ ] Benchmark OpenCV.js boundary detection on representative and held-out
       clips. Compare a small album-specific detector only if geometry fails the
       [capture proposal's gates](../CONTINUOUS_CAPTURE_IMPROVEMENT_PLAN.md).
+      Since 2026-12-12 (ADR-0034), OpenCV.js is compared directly with an
+      existing pretrained model on the same inputs; the custom geometry
+      baseline failed the replay.
       Record loading time, per-frame cost, device support, false positives,
       recall, and the decision to proceed or revise. Neither a rectangle nor
       stillness alone establishes an album.
@@ -137,6 +150,18 @@ webcam workflows. No detector is called production-ready solely because the
 runtime works or a synthetic browser test passes.
 
 ### P5.3 — Private data and AI baseline (former P4.5)
+
+Since 2026-12-12,
+[ADR-0035](../decisions/0035-scan-outcome-signals.md) derives a label for
+every confirmed scan: matched, near miss, corrected, missed, or no candidates.
+The page shows those labels by capture method and by model and prompt, plus
+a perceptual hash per analyzed image, at Account → Scan accuracy. Operators
+see cross-user counts.
+
+These are production-traffic signals, not the held-out baseline. They help
+choose evaluation cases and spot regressions; they do not replace Tasks 1–3.
+A bridge that exports labeled scans into the private manifest is a candidate
+follow-up.
 
 Start dataset collection and labeling alongside P5.1. Finish the baseline
 before public application usage, model/cost optimization, or a capture-related

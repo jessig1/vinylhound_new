@@ -48,6 +48,8 @@ export const GET = withRoute(
             completedAt,
             thumbnailImageId,
             topCandidate,
+            confirmedList,
+            suggestionWrong,
           }) => ({
             scanId,
             status,
@@ -55,6 +57,8 @@ export const GET = withRoute(
             completedAt,
             thumbnailImageId,
             topCandidate,
+            confirmedList,
+            suggestionWrong,
           }),
         ),
         cost,

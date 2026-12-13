@@ -54,6 +54,9 @@ function ClerkAccountPage() {
       <Link className="text-button" href="/account/usage">
         <Icon name="sparkle" size={18} /> Usage and cost
       </Link>
+      <Link className="text-button" href="/account/scan-accuracy">
+        <Icon name="check" size={18} /> Scan accuracy
+      </Link>
       <Link className="text-button" href="/privacy">
         <Icon name="info" size={18} /> Privacy notice
       </Link>
@@ -84,6 +87,9 @@ function DevelopmentAccountPage() {
       </header>
       <Link className="text-button" href="/account/usage">
         <Icon name="sparkle" size={18} /> Usage and cost
+      </Link>
+      <Link className="text-button" href="/account/scan-accuracy">
+        <Icon name="check" size={18} /> Scan accuracy
       </Link>
       <Link className="text-button" href="/privacy">
         <Icon name="info" size={18} /> Privacy notice

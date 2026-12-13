@@ -1,7 +1,12 @@
 import { z } from "zod";
 
 import { IngestionSourceSchema, ScanStatusSchema } from "./scan.ts";
-import { ImageMimeTypeSchema, ImageViewTypeSchema } from "./upload.ts";
+import {
+  CaptureMethodSchema,
+  CropProvenanceSchema,
+  ImageMimeTypeSchema,
+  ImageViewTypeSchema,
+} from "./upload.ts";
 import { LibraryListSchema, RecordConditionSchema } from "./library.ts";
 import { PLAYLIST_NAME_MAX_LENGTH } from "./playlist.ts";
 
@@ -15,6 +20,7 @@ export const AccountExportScanSchema = z
     updatedAt: z.string().datetime(),
     submittedAt: z.string().datetime().nullable(),
     completedAt: z.string().datetime().nullable(),
+    markedWrongAt: z.string().datetime().nullable().optional(),
   })
   .strict();
 
@@ -32,6 +38,17 @@ export const AccountExportImageSchema = z
     completedAt: z.string().datetime().nullable(),
     width: z.number().int().positive().nullable(),
     height: z.number().int().positive().nullable(),
+    // Optional so exports frozen before these fields existed still parse.
+    // ADR-0033's crop provenance had been emitted without being declared
+    // here, which made the strict server-side parse reject image exports.
+    cropProvenance: CropProvenanceSchema.nullable().optional(),
+    // ADR-0035 capture signals.
+    captureMethod: CaptureMethodSchema.nullable().optional(),
+    perceptualHash: z
+      .string()
+      .regex(/^[0-9a-f]{16}$/)
+      .nullable()
+      .optional(),
   })
   .strict();
 

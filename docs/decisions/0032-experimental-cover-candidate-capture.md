@@ -1,6 +1,6 @@
 # ADR-0032: Cover candidate capture is local and experimental
 
-- Status: accepted for the P5.1 Task 1 implementation; detector selection and public rollout remain gated
+- Status: accepted for the P5.1 Task 1 implementation; detector selection and public rollout remain gated. Amended by [ADR-0034](0034-manual-first-capture-and-detector-resequencing.md) (manual-first shutter, verified-only outlines, geometric tuning stopped).
 - Date: 2026-09-28
 
 ## Context
@@ -83,3 +83,13 @@ recall. P5.2 must still compare detector approaches on private footage.
 ADR-0033 supersedes this ADR's original preview-only paragraph: accepted
 source and exact preview crop are now linked private uploads, with analysis
 derived from the crop. This experiment preserves that audit relationship.
+
+## 2026-12-12: Amended by ADR-0034
+
+A replay of the private webcam recordings showed the geometry's sleeve
+boundary merging with hands and background in every annotated frame
+([replay](../CAPTURE_REPLAY_RCA_2026-12-12.md)). ADR-0034 makes the manual
+shutter primary in every mode and shows outlines only for fully qualified
+candidates. It withdraws this ADR's tentative outlines and geometric
+instructions, and stops further heuristic tuning. Candidate mode, its flag,
+its bounds, and ADR-0033's crop path are otherwise unchanged.

@@ -1,0 +1,12 @@
+{
+  "frozenAt": "2026-12-12",
+  "origin": "Manual camera shutter declaring its capture method under ADR-0035; earlier fixtures, which omit it, stay unchanged.",
+  "value": {
+    "filename": "live-cover.jpg",
+    "viewType": "front",
+    "mimeType": "image/jpeg",
+    "sizeBytes": 2481337,
+    "checksumSha256": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+    "captureMethod": "camera_shutter"
+  }
+}

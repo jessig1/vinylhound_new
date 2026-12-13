@@ -9,6 +9,7 @@ import {
   RETRYABLE_SCAN_STATUSES,
   MAX_SCANS_PER_BATCH,
   type ImageMimeType,
+  type CaptureMethod,
   type CropProvenance,
   type ImageViewType,
   type IngestionSource,
@@ -205,6 +206,7 @@ export interface CreateImageUploadInput {
   sizeBytes: number;
   checksumSha256: string;
   crop?: CropProvenance;
+  captureMethod?: CaptureMethod;
   maxImages: number;
 }
 
@@ -244,6 +246,7 @@ export async function createOrGetImageUpload(
         existing.mimeType !== input.mimeType ||
         existing.sizeBytes !== input.sizeBytes ||
         existing.checksumSha256 !== input.checksumSha256 ||
+        existing.captureMethod !== (input.captureMethod ?? null) ||
         !sameCropProvenance(existing.cropProvenance, input.crop ?? null)
       ) {
         throw new DatabaseCommandError(
@@ -283,6 +286,7 @@ export async function createOrGetImageUpload(
         sizeBytes: input.sizeBytes,
         checksumSha256: input.checksumSha256,
         cropProvenance: input.crop ?? null,
+        captureMethod: input.captureMethod ?? null,
       })
       .returning();
 
@@ -347,6 +351,8 @@ export async function completeImageUpload(
     analysisWidth: number;
     analysisHeight: number;
     thumbnailSizeBytes: number;
+    /** ADR-0035: dHash of the analysis image; null when it could not be computed. */
+    perceptualHash?: string | null;
   },
 ) {
   const existing = await getImageUploadForUser(db, input);
@@ -364,6 +370,7 @@ export async function completeImageUpload(
       analysisWidth: input.analysisWidth,
       analysisHeight: input.analysisHeight,
       thumbnailSizeBytes: input.thumbnailSizeBytes,
+      perceptualHash: input.perceptualHash ?? null,
     })
     .where(
       and(
@@ -870,6 +877,41 @@ export async function cancelScan(
       .returning();
 
     return { record: updated!, created: true } as const;
+  });
+}
+
+/**
+ * Sets or clears the user's "Wrong album" mark (ADR-0035). Naturally
+ * idempotent: repeating a value keeps the original mark time. Only a scan that
+ * reached a result has a suggestion to disagree with.
+ */
+export async function setScanSuggestionWrong(
+  db: ScanDatabase,
+  input: { userId: string; scanId: string; suggestionWrong: boolean },
+) {
+  return db.transaction(async (transaction) => {
+    const [scan] = await transaction
+      .select()
+      .from(scans)
+      .where(and(eq(scans.id, input.scanId), eq(scans.userId, input.userId)))
+      .for("update");
+    if (!scan) {
+      throw new DatabaseCommandError("not_found", "Scan not found.");
+    }
+    if (!["identified", "needs_review", "unresolved"].includes(scan.status)) {
+      throw new DatabaseCommandError(
+        "invalid_state",
+        `A scan in ${scan.status} state has no suggestion to mark.`,
+      );
+    }
+    const markedWrongAt = input.suggestionWrong
+      ? (scan.markedWrongAt ?? new Date())
+      : null;
+    await transaction
+      .update(scans)
+      .set({ markedWrongAt, updatedAt: new Date() })
+      .where(eq(scans.id, scan.id));
+    return { scanId: scan.id, suggestionWrong: markedWrongAt !== null };
   });
 }
 

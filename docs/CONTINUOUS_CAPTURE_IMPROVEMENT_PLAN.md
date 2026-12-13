@@ -10,6 +10,13 @@ below is the original research record, including its then-current implementation
 findings. [Task 4's per-device evaluation](CAPTURE_GATE_EVALUATION.md) and
 private AI comparison remain open; automatic capture defaults off.
 
+Update, 2026-12-12: a [replay of the webcam trials](CAPTURE_REPLAY_RCA_2026-12-12.md)
+showed the geometric baseline failing on hand-held sleeves.
+[ADR-0034](decisions/0034-manual-first-capture-and-detector-resequencing.md)
+makes the manual shutter the dependable path. It also pairs OpenCV with an
+existing pretrained model in one detector comparison, instead of further
+geometric tuning.
+
 ## Recommendation
 
 Replace whole-scene stillness capture with an album-aware browser pipeline:

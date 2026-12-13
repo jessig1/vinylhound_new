@@ -89,7 +89,7 @@ must remain responsive with bounded memory and no frame backlog. Record cold
 startup and thermal behavior separately. A gate with too few observations is
 **not evaluated**, not passed.
 
-## Current evidence and decision (2026-09-30)
+## Current evidence and decision (updated 2026-12-12)
 
 A second private webcam recording (4m06s) was reviewed after the layered
 guidance changes. Six distinct sleeves appear; the maintainer reports zero
@@ -101,13 +101,20 @@ runtime revision are not instrumented. See the
 [detailed review and next experiments](CAPTURE_VIDEO_REVIEW_2026-09-30.md).
 Neither recording supplies a formal per-setup gate denominator.
 
-| Setup                                             | Observed counts                                                                                                                                                                                                                 | Gate result                                                                                                                                                     |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Laptop webcam, private 81-second screen recording | Three distinct sleeves were presented. One began an automatic upload; two stayed in “Looking for a cover.” The one tracked outline followed dark inner artwork, and the jacket's lower outer edge was outside the camera frame. | Failed exploratory recall/crop trial. The clip lacks a ten-minute negative interval and the full gate denominators, so it cannot qualify the setup for rollout. |
-| iPhone Safari                                     | No physical-device recording or result available.                                                                                                                                                                               | Not evaluated.                                                                                                                                                  |
-| Android Chrome                                    | No physical-device recording or result available.                                                                                                                                                                               | Not evaluated.                                                                                                                                                  |
+| Setup                                                                        | Observed counts                                                                                                                                                                                                                                                                                     | Gate result                                                                                                                                                     |
+| ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Laptop webcam, private 81-second screen recording                            | Three distinct sleeves were presented. One began an automatic upload; two stayed in “Looking for a cover.” The one tracked outline followed dark inner artwork, and the jacket's lower outer edge was outside the camera frame.                                                                     | Failed exploratory recall/crop trial. The clip lacks a ten-minute negative interval and the full gate denominators, so it cannot qualify the setup for rollout. |
+| Laptop webcam, private 4m06s and 4m29s screen recordings (2026-09-30, 10-01) | 14 presentations of 8 distinct sleeves, with a badge census every 0.25 s. 0 captures on 09-30. 1 capture on 10-01: Blind Melon's dark inner panel, not the sleeve. Across all three recordings: 0 sleeve captures in 19 presentations. See [the replay analysis](CAPTURE_REPLAY_RCA_2026-12-12.md). | Failed exploratory recall/crop trial; geometric tuning is stopped under ADR-0034. No formal denominators.                                                       |
+| iPhone Safari                                                                | No physical-device recording or result available.                                                                                                                                                                                                                                                   | Not evaluated.                                                                                                                                                  |
+| Android Chrome                                                               | No physical-device recording or result available.                                                                                                                                                                                                                                                   | Not evaluated.                                                                                                                                                  |
 
-This clip remains private and was not added to the repository. Its three
+ADR-0034 (2026-12-12) makes the manual shutter the dependable path in every
+mode. It adds a burst sharpest frame, Space, a square guide, and a five-second
+undo window before submission. A physical trial of that path belongs in the
+**Manual shutter / file upload recovery** row of each setup's sheet; none has
+been recorded yet.
+
+The 81-second clip remains private and was not added to the repository. Its three
 presentations are an exploratory observation, **not** a 100-presentation recall
 estimate: the incomplete jacket needs its own label, and upload start does not
 prove backend completion. The current geometry detector is therefore not

@@ -1,0 +1,46 @@
+{
+  "frozenAt": "2026-12-12",
+  "origin": "Image entries as the export schema accepted before ADR-0035, without crop provenance or capture signals.",
+  "value": {
+    "exportedAt": "2026-12-12T00:00:00.000Z",
+    "account": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "createdAt": "2026-08-01T00:00:00.000Z"
+    },
+    "batches": [],
+    "scans": [
+      {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "batchId": null,
+        "source": "batch_upload",
+        "status": "identified",
+        "createdAt": "2026-12-12T00:00:00.000Z",
+        "updatedAt": "2026-12-12T00:00:05.000Z",
+        "submittedAt": "2026-12-12T00:00:05.000Z",
+        "completedAt": "2026-12-12T00:00:09.000Z"
+      }
+    ],
+    "images": [
+      {
+        "id": "00000000-0000-4000-8000-000000000003",
+        "scanId": "00000000-0000-4000-8000-000000000002",
+        "objectKey": "users/00000000-0000-4000-8000-000000000001/scans/00000000-0000-4000-8000-000000000002/images/00000000-0000-4000-8000-000000000003/original",
+        "filename": "live-cover.jpg",
+        "viewType": "front",
+        "mimeType": "image/jpeg",
+        "sizeBytes": 2481337,
+        "checksumSha256": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+        "createdAt": "2026-12-12T00:00:00.000Z",
+        "completedAt": "2026-12-12T00:00:04.000Z",
+        "width": 1280,
+        "height": 960
+      }
+    ],
+    "attempts": [],
+    "confirmations": [],
+    "libraryItems": [],
+    "libraryCopies": [],
+    "playlists": [],
+    "playlistEntries": []
+  }
+}

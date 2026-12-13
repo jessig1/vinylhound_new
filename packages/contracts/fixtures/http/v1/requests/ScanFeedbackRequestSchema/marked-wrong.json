@@ -1,0 +1,7 @@
+{
+  "frozenAt": "2026-12-13",
+  "origin": "ADR-0035 wrong-album mark.",
+  "value": {
+    "suggestionWrong": true
+  }
+}

@@ -159,55 +159,92 @@ async function background(page: Page) {
   });
 }
 
-test("camera guidance helps correct distance and clipped edges before automatic capture", async ({
+const submissions = (page: Page) =>
+  page.evaluate(() => window.liveCameraHarness.submissions);
+
+// ADR-0034: real trials showed geometric advice and tentative outlines
+// describing wall objects, so only a fully qualified candidate is outlined.
+test("candidate mode shows only verified outlines and still captures a ready cover", async ({
   page,
 }) => {
   await installLiveCameraStub(page);
   await page.goto("/scan");
   await page.getByRole("button", { name: "Use live camera" }).click();
-  await changeFrame(page, 3);
-  await expect(page.locator(".live-camera__guidance")).toContainText(
-    "Move closer",
-  );
+  const guidance = page.locator(".live-camera__guidance");
+  await expect(guidance).toContainText("Automatic capture is experimental");
+  // A too-small cover, then a clipped one: neither is outlined nor captured.
+  for (const frame of [3, 4]) {
+    await changeFrame(page, frame);
+    await page.waitForTimeout(900);
+    await expect(guidance).toContainText("Automatic capture is experimental");
+    await expect(guidance).not.toContainText("Move closer");
+    await expect(guidance).not.toContainText("four corners");
+    await expect(page.locator(".live-camera__outline")).toHaveCount(0);
+  }
+  await expect(
+    page.getByRole("list", { name: "Automatic capture checks" }),
+  ).toHaveCount(0);
   await page
     .locator(".live-camera")
     .screenshot({ path: test.info().outputPath("camera-guidance.png") });
-  await expect(
-    page.getByRole("list", { name: "Automatic capture checks" }),
-  ).toContainText("Framing: checking");
-  await expect(page.locator(".live-camera__outline")).toHaveAttribute(
-    "data-ready",
-    "false",
-  );
-  expect(await page.evaluate(() => window.liveCameraHarness.submissions)).toBe(
-    0,
-  );
-  await changeFrame(page, 4);
-  await expect(page.locator(".live-camera__guidance")).toContainText(
-    "all four corners",
-  );
-  expect(await page.evaluate(() => window.liveCameraHarness.submissions)).toBe(
-    0,
-  );
+  expect(await submissions(page)).toBe(0);
   await changeFrame(page, 5);
-  await expect
-    .poll(() => page.evaluate(() => window.liveCameraHarness.submissions))
-    .toBe(1);
+  await expect(page.locator(".live-camera__last")).toContainText("Photo 1");
+  await expect.poll(() => submissions(page)).toBe(1);
   await expect(page.locator(".live-camera__state")).toHaveText(
     "Waiting for a new cover",
   );
-  // Recovery guidance must remain available for the next album in the session.
   await changeFrame(page, 4);
-  await expect(page.locator(".live-camera__guidance")).toContainText(
-    "all four corners",
+  await page.waitForTimeout(900);
+  await expect(page.locator(".live-camera__outline")).toHaveCount(0);
+  expect(await submissions(page)).toBe(1);
+});
+
+test("the shutter-only camera captures with Space and Undo cancels before analysis", async ({
+  page,
+}) => {
+  await installLiveCameraStub(page, true);
+  await page.goto("/scan");
+  await page.getByRole("button", { name: "Use live camera" }).click();
+  await expect(page.locator(".live-camera__state")).toHaveText("Ready");
+  await changeFrame(page, 1);
+  // Space must not fire from a focused control; capture from the page itself.
+  await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+  await page.keyboard.press("Space");
+  await expect(page.locator(".live-camera__last")).toContainText("Photo 1");
+  await expect(
+    page.getByRole("status").filter({ hasText: "Photo 1 captured." }),
+  ).toHaveCount(1);
+  await expect(page.locator(".capture-session__record")).toHaveCount(1);
+  await page.getByRole("button", { name: "Undo photo 1" }).click();
+  await expect(page.locator(".live-camera__last")).toContainText(
+    "Photo 1 removed",
   );
-  await expect(page.locator(".live-camera__outline")).toHaveAttribute(
-    "data-ready",
-    "false",
+  await expect(page.locator(".capture-session__record")).toHaveCount(0);
+  // Past the five-second window, nothing was submitted for analysis.
+  await page.waitForTimeout(6_000);
+  expect(await submissions(page)).toBe(0);
+  await expect(page.locator(".live-camera__state")).toHaveText("Ready");
+});
+
+test("Finish scanning ends an open undo window and opens review", async ({
+  page,
+}) => {
+  await installLiveCameraStub(page, true);
+  await page.goto("/scan");
+  await page.getByRole("button", { name: "Use live camera" }).click();
+  await changeFrame(page, 1);
+  await page
+    .getByRole("button", { name: "Capture photo", exact: true })
+    .click();
+  // Uploaded but deliberately not yet submitted while Undo is available.
+  await expect(page.locator(".capture-session__record")).toContainText(
+    "analysis starts shortly",
   );
-  expect(await page.evaluate(() => window.liveCameraHarness.submissions)).toBe(
-    1,
-  );
+  expect(await submissions(page)).toBe(0);
+  await page.getByRole("button", { name: "Finish scanning" }).click();
+  await page.waitForURL(/\/scans\/batch\/[0-9a-f-]{36}/);
+  expect(await submissions(page)).toBe(1);
 });
 
 test("candidate capture ignores empty scenes, submits once while held, and accepts a replacement", async ({
@@ -315,7 +352,10 @@ test("worker-unavailable browsers keep an explicit manual camera and upload fall
   await expect
     .poll(() => page.evaluate(() => window.liveCameraHarness.submissions))
     .toBe(1);
-  await page.getByRole("button", { name: "Scan another copy" }).click();
+  // Every shutter press is a new record; there is no presentation to wait out.
+  await page
+    .getByRole("button", { name: "Capture photo", exact: true })
+    .click();
   await expect
     .poll(() => page.evaluate(() => window.liveCameraHarness.submissions))
     .toBe(2);
