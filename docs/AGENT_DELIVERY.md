@@ -132,7 +132,9 @@ claim success.
 
 ## Handoff and completion
 
-Before committing, update the handoff with implementation state, local checks,
+Follow the compact snapshot and monthly archive rules in
+[AGENTS.md](../AGENTS.md#multi-agent-handoff). Before committing, update the
+handoff with implementation state, local checks,
 manual issues, and the delivery work still pending. After the push, record exact
 SHA/run outcomes and issue links in the associated PR/task issue and final user
 response. The handoff should point to that durable GitHub record for post-push
