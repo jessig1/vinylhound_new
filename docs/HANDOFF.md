@@ -21,6 +21,8 @@ Read linked history only when relevant.
 
 ## Active task and resume point
 
+- Workflow task `p-0.0.61` is in PR #62, with templates and the guide merged in PR #58. See [issue #61](https://github.com/jessig1/vinylhound_new/issues/61) for verification and delivery.
+
 - Security task `p-0.0.56` merged in PR #63. See [issue #56](https://github.com/jessig1/vinylhound_new/issues/56) and [issue #64](https://github.com/jessig1/vinylhound_new/issues/64) for scan evidence and main-branch results. Issue #29 was closed after its staging rehearsal and authenticated smoke evidence.
 
 - `p-0.0.61` adds a [workflow guide](AGENT_WORKFLOW.md) and nine
