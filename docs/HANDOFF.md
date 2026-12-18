@@ -1,5 +1,7 @@
 # Session handoff
 
+> **2026-12-18 p-0.0.56 (Codex):** Debian Bookworm security advisory DLA-4990-1 identifies patched shadow packages. Worker and discovery runtime images upgrade login and passwd. Validation and delivery results are tracked in [issue #56](https://github.com/jessig1/vinylhound_new/issues/56). Merge the fix only after required checks pass, then resume the stacked PRs.
+
 > **2026-12-13 PR #50 (Claude):** `main` merged into
 > `5.1-manual-first-capture`; checks passed on `8b8ab0c`. Not merged. Open
 > manual work: [device trial](https://github.com/jessig1/vinylhound_new/issues/51) and
@@ -5348,6 +5350,8 @@ analysis-handler.ts`'s new timing lines end to end with a real (or synthetic)
   pricing changes or a new model is adopted.
 
 ## Session log
+
+- **2026-12-18 - Codex.** Prepared p-0.0.56 to update worker and discovery runtime shadow packages. See issue #56 for exact verification and workflow evidence. Issue #29 was closed after reviewing its staging rehearsal and authenticated smoke evidence.
 
 - **2026-12-13 - Claude. Wrong-album mark, status wording, data reset.**
   Two of five trial suggestions looked wrong (covers without text, one at
