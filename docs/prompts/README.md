@@ -30,3 +30,9 @@ For broader or uncertain work, include the exact decision you need or the
 behavior that proves completion. A file, URL, exact revision, or short sanitized
 example usually gives better direction than a full transcript. See the
 [shared workflow guide](../AGENT_WORKFLOW.md).
+
+Example using a template by path:
+
+```text
+Use docs/prompts/debug-and-fix.md for /dashboard. The populated collection preview overflows at 360 px. Done when saved records and their links fit without horizontal scrolling. Start with apps/web/src/app/dashboard/page.tsx.
+```
