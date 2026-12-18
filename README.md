@@ -84,6 +84,8 @@ Start with the [task-based documentation index](docs/README.md).
 - **Operate:** [operations](docs/OPERATIONS.md), [security and privacy](docs/SECURITY.md).
 - **Continue as an agent:** [shared instructions](AGENTS.md), then
   [current handoff](docs/HANDOFF.md); consult history only when relevant.
+- **Brief an AI agent:** [reusable prompts](docs/prompts/README.md) for fixes,
+  features, planning, reviews, and delivery.
 
 Run `npm run check` for documentation, formatting, lint, types, and tests;
 `npm run build` builds all implemented workspaces.

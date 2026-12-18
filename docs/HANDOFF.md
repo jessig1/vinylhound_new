@@ -1,6 +1,6 @@
 # Session handoff
 
-Updated 2026-12-17. Follow [AGENTS.md](../AGENTS.md#multi-agent-handoff).
+Updated 2026-12-18. Follow [AGENTS.md](../AGENTS.md#multi-agent-handoff).
 Read linked history only when relevant.
 
 ## Current state
@@ -21,8 +21,16 @@ Read linked history only when relevant.
 
 ## Active task and resume point
 
+- `p-0.0.61` adds a [workflow guide](AGENT_WORKFLOW.md) and nine
+  [reusable prompts](prompts/README.md). [Issue #61](https://github.com/jessig1/vinylhound_new/issues/61)
+  holds verification and delivery evidence. The templates are in `667a001` on
+  documentation PR [#58](https://github.com/jessig1/vinylhound_new/pull/58).
+  The follow-up branch `docs/ai-workflow-finish` links the templates from the
+  project README and aligns contributor checks with AGENTS.md.
+- Complete or verify the workflow task's PR checks through issue #61. Agent
+  workflow advice and prompt templates are loaded on demand.
 - `p-3.4.5` (Codex) added the dashboard intake panel. Claude then reworked it
-  on the maintainer's direction (2026-12-17, uncommitted in the shared checkout):
+  on the maintainer's direction on 2026-12-17. The rework is in `667a001` on #58:
   an "Add an album" block centred in the upper third with a live Spotify
   suggestion search (artists open their discography; albums save to collection
   or wishlist inline or open for detail) beside the "Scan an album" button;
@@ -30,13 +38,10 @@ Read linked history only when relevant.
   from navigation and record pages; the Collection/Wishlist toggle strip
   removed; a Spotify type-ahead in manual scan review. Discover stays in both
   navigation layouts. [Issue #59](https://github.com/jessig1/vinylhound_new/issues/59)
-  holds p-3.4.5 evidence; the rework is not yet committed or recorded there.
-- The branch builds on documentation PR [#58](https://github.com/jessig1/vinylhound_new/pull/58),
-  which builds on [#55](https://github.com/jessig1/vinylhound_new/pull/55). Both earlier
-  PRs passed CI and Security. The worker and discovery image scans failed with
-  findings tracked in [#56](https://github.com/jessig1/vinylhound_new/issues/56).
-- Finish task-branch verification and monitor the pushed SHA. Record results in
-  #59. Follow the task issue and PR for the current merge and validation status.
+  records the published commit in [PR #60](https://github.com/jessig1/vinylhound_new/pull/60).
+  PRs #55, #58, and #60 are open. Earlier CI and Security runs passed. Check the
+  PRs for current outcomes. Recurring Platform findings are tracked in
+  [issue #56](https://github.com/jessig1/vinylhound_new/issues/56).
 - Feature continuation: run the manual-first physical webcam/device trial using
   [the gate evaluation](CAPTURE_GATE_EVALUATION.md), tracked in #51, then continue
   D02's consented raw corpus/labels via [the baseline guide](CAPTURE_BASELINE_D02.md).
@@ -69,10 +74,12 @@ Read linked history only when relevant.
   (real Spotify data), collection, wishlist, scan, and manual review pages were
   screenshot-checked in headless Chromium at 1280 px. The `discover.e2e.ts`
   dashboard test was rewritten for the suggestion panel and passed on desktop
-  Chromium with its axe check. Root `eslint .` currently fails on an untracked
-  `tmp/docs-validation/node_modules` left behind by a docs check; delete it.
-- Concurrent `apps/web` edits and `package-lock.json` belong to other work; use
-  `git status` and preserve them. Existing incident notes remain archived intact.
+  Chromium with its axe check. Claude reported a root ESLint blocker due to an
+  old validation checkout inside `tmp/`. That path was absent on 2026-12-18.
+- This session's isolated `npm run check` and workspace build passed. The
+  documentation checker examined 130 Markdown files. See #61 for delivery.
+- The app and lockfile edits in `667a001` belong to the dashboard work. The
+  workflow follow-up covers documentation. See the monthly log for context.
 - Use an isolated database for integration: a development worker can claim test
   outbox rows. Keep OpenAI credentials empty in tests.
 - Setup: [local development](guides/local-development.md); conditional machine notes:
