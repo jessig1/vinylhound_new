@@ -1,5 +1,7 @@
 # P5.1 automatic capture release evaluation
 
+**Type: guide and acceptance evidence.** See the [documentation index](README.md) for related tasks.
+
 Automatic capture is default-off. This sheet records the P5.1 Task 4 decision
 for each physical setup; a simulated Playwright device is not a physical-device
 result. Keep source video, crops, and any identifying device details in private

@@ -1,5 +1,9 @@
 # Always-live development environment
 
+> Retained reference copy. Live infrastructure/state and deployment writes are
+> owned by [vinylhound-platform](https://github.com/jessig1/vinylhound-platform).
+> Use that repository's current runbooks before applying or deploying.
+
 This root deploys the lowest-idle-cost public portfolio tier: API Gateway and a
 Next.js Lambda, SQS and an event-driven analysis Lambda, private S3 image
 storage, and an externally managed PostgreSQL-compatible serverless database.

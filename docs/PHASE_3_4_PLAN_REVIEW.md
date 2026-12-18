@@ -1,5 +1,9 @@
 # Phase 3-4 plan review
 
+**Type: historical evidence.** Findings describe the revision/date reviewed, not
+current task status. Use [the roadmap](ROADMAP.md) for current gates and
+[the documentation index](README.md) for current guidance.
+
 Reviewed 2026-09-08 at the maintainer's request. Scope: the proposed Phase 3-4
 plan ("Product maturity and measured service extraction"), evaluated for clarity
 of goals and outcomes and for agreement with the repository as it actually

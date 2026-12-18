@@ -1,5 +1,7 @@
 # Private AI model evaluation
 
+**Type: guide.** See the [documentation index](README.md) for related tasks.
+
 VinylHound's evaluation runner compares album-identification models against the
 same private, maintainer-verified image cases. It makes live, billable Responses
 API calls only when `--confirm-live` is present. Detailed results remain beside

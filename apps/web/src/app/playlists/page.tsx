@@ -5,7 +5,6 @@ import { listPlaylistsForUser } from "@vinylhound/database";
 import { requireUserId } from "@/server/auth";
 import { getServerContext } from "@/server/context";
 
-import { SavedMusicNav } from "../saved-music-nav";
 import { Icon } from "../ui";
 
 import { CreatePlaylistForm } from "./create-playlist-form";
@@ -31,8 +30,6 @@ export default async function PlaylistsPage() {
           </p>
         </div>
       </header>
-
-      <SavedMusicNav current="playlists" />
 
       <section className="settings-card">
         <h2>New playlist</h2>

@@ -1,134 +1,104 @@
 # Current system
 
-**Status: Current**
-
-VinylHound is a mobile-first TypeScript modular monolith. A Next.js process
-owns browser UX and HTTP orchestration; a Node.js worker owns outbox publication
-and retryable image analysis. PostgreSQL is authoritative, Redis carries
-BullMQ jobs, and S3-compatible object storage holds user images and derived
-copies.
+**Type: reference. Status: current implementation; environment scope noted below.**
+See [the summary](../ARCHITECTURE.md) for boundary details and accepted decisions.
 
 ## System context
 
 ```mermaid
-flowchart TB
-  Collector["Record collector"]
-  VinylHound["VinylHound<br/>Capture, identify, review, and organize records"]
-  OpenAI["OpenAI Responses API<br/>Structured album candidates"]
-  MusicBrainz["MusicBrainz<br/>Reviewable vinyl catalog candidates"]
-
-  Collector -->|"Uploads photos; reviews results"| VinylHound
-  VinylHound -->|"Request-scoped image data and schema"| OpenAI
-  OpenAI -->|"Ranked, untrusted candidates"| VinylHound
-  VinylHound -->|"User-triggered artist/title search"| MusicBrainz
-  MusicBrainz -->|"Release MBIDs and metadata"| VinylHound
+flowchart LR
+  User[Record collector] --> Web[Next.js web/API]
+  Web --> Objects[(Private image storage)]
+  Web --> Data[(PostgreSQL scan/core)]
+  Worker[Worker] --> Data
+  Worker --> AI[OpenAI Responses API]
+  Web --> Discovery[MusicBrainz/Spotify adapters]
+  Discovery --> Providers[External catalog/discovery APIs]
 ```
 
-The model produces candidates, not catalog truth. VinylHound's domain policy
-routes results to identified, review-required, or unresolved states, and only a
-user confirmation can create or update a library item.
+The browser captures/uploads, reviews candidates, and manages saved records.
+Web handles identity and ownership. Worker handles analysis, event delivery,
+confirmation, and cleanup. MusicBrainz supplies reviewable catalog metadata;
+Spotify supplies discovery candidates. Provider output is not canonical truth.
 
 ## Container view
 
 ```mermaid
 flowchart TB
-  Browser["Mobile browser<br/>Next.js UI"]
-  Web["Web application<br/>Next.js routes and server components"]
-  Worker["Background worker<br/>Outbox publisher and BullMQ consumer"]
-  DB[("PostgreSQL<br/>System of record")]
-  Queue[("Redis / BullMQ<br/>Retryable delivery")]
-  Objects[("S3-compatible storage<br/>Original, analysis, thumbnail")]
-  Provider["OpenAI Responses API"]
-  Catalog["MusicBrainz API"]
-
-  Browser -->|"HTTPS API and polling"| Web
-  Browser -->|"Short-lived signed upload"| Objects
-  Web -->|"Commands, queries, outbox"| DB
-  Web -->|"Validate and normalize uploads"| Objects
-  Worker -->|"Claim outbox; persist attempts/results"| DB
-  Worker -->|"Publish / consume scan.analyze.v1"| Queue
-  Worker -->|"Read validated analysis copy"| Objects
-  Worker -->|"Structured identification request"| Provider
-  Web -->|"Rate-limited review search"| Catalog
+  Browser[Browser] --> Web[Web: UX and HTTP]
+  Browser -->|signed upload| Objects[(Private objects)]
+  Web -->|scan commands| Scan[(scan schema)]
+  Web -->|library queries/commands| Core[(core schema)]
+  Web -->|validate/normalize| Objects
+  Publisher[Worker publishers] --> Scan
+  Publisher --> Core
+  Publisher --> Queue[(Local BullMQ / cloud SQS)]
+  Queue --> Consumers[Worker consumers]
+  Consumers --> Scan
+  Consumers --> Core
+  Consumers --> Objects
+  Consumers --> AI[OpenAI]
+  Web -->|in-process locally/development| Local[Discovery adapters]
+  Web -->|signed internal HTTP in staging/production| Service[Discovery service: one replica]
+  Local --> APIs[MusicBrainz / Spotify]
+  Service --> APIs
 ```
+
+Scan/core are separate schemas/roles in one physical database, not separately
+hosted services. They have no cross-schema runtime grants or foreign keys.
+The same worker executable hosts the logical consumers with role-scoped handles.
+See [the data view](03-data-architecture.md).
 
 ## Code boundaries
 
-```mermaid
-flowchart TB
-  Web["apps/web"]
-  Worker["apps/worker"]
-  Contracts["packages/contracts<br/>Zod API, job, and provider schemas"]
-  Domain["packages/domain<br/>Review policy, identity, pricing"]
-  Adapters["Provider adapters<br/>ai, catalog, database, queue, storage"]
-
-  Web --> Contracts
-  Web --> Domain
-  Web --> Adapters
-  Worker --> Contracts
-  Worker --> Domain
-  Worker --> Adapters
-  Adapters --> Contracts
-  Adapters --> Domain
-```
-
-Dependencies point inward. The domain package does not depend on web
-frameworks, storage, queues, or the database. Provider integrations are behind
-ports, while runtime-validated contracts cross process and network boundaries.
+Apps depend on contracts, domain, and adapter packages. Provider packages may
+depend on contracts/domain. Domain never depends on apps, web frameworks,
+databases, or queues. See [AGENTS.md](../../AGENTS.md#architectural-boundaries)
+for the package ownership map and import conventions.
 
 ## Local deployment
 
 ```mermaid
 flowchart LR
-  subgraph Host["Developer workstation"]
-    Web["Next.js process"]
-    Worker["Node.js worker"]
-    subgraph Compose["Docker Compose"]
-      Postgres[("PostgreSQL 17")]
-      Redis[("Redis 8")]
-      MinIO[("MinIO")]
+  subgraph Host[Developer workstation]
+    Web[Next.js]
+    Worker[Node.js worker]
+    subgraph Compose[Docker Compose]
+      DB[(PostgreSQL 17: scan/core)]
+      Redis[(Redis 8)]
+      MinIO[(MinIO)]
     end
+    Web --> DB
+    Web --> MinIO
+    Worker --> DB
+    Worker --> Redis
+    Worker --> MinIO
   end
-  OpenAI["OpenAI API"]
-  MusicBrainz["MusicBrainz API"]
-
-  Web --> Postgres
-  Web --> MinIO
-  Web --> MusicBrainz
-  Worker --> Postgres
-  Worker --> Redis
-  Worker --> MinIO
-  Worker --> OpenAI
+  Web --> Catalog[MusicBrainz / Spotify]
+  Worker --> AI[OpenAI when configured]
 ```
 
-GitHub Actions runs formatting, linting, type checks, tests, and builds. There
-is no production cloud deployment, production authentication, managed backup,
-or centralized observability in the current implementation.
+[Local setup](../guides/local-development.md) uses a development identity.
+Cloud deployments use SQS and Clerk; staging/production run discovery remotely.
+See [cloud deployment](04-target-production.md) for the implemented AWS tiers.
 
 ## Trust boundaries
 
-| Boundary                  | Current control                                                                                                                                                                   |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Browser to web            | The browser never receives provider keys or unrestricted storage credentials; the development identity is resolved server-side.                                                   |
-| Browser to object storage | Object keys are generated server-side and uploads use short-lived, object-scoped signed instructions.                                                                             |
-| Upload to trusted image   | Completion rereads the object, checks declared and decoded type, size, dimensions, and checksum, then derives bounded JPEG copies.                                                |
-| Database to queue         | Scan state and an outbox message commit atomically; deterministic BullMQ job IDs make publication safe to retry.                                                                  |
-| Worker to AI provider     | The worker reads authoritative objects, sends request-scoped Base64 data URLs, validates structured output, and persists audit metadata.                                          |
-| Web to catalog provider   | MusicBrainz search is user-triggered, server-side, limited to one request per second, retried only for transient responses, cached for 24 hours, and persisted only after review. |
-| Candidate to library      | Domain review policy and explicit user confirmation prevent AI output from becoming catalog truth automatically.                                                                  |
+| Boundary           | Control                                                                       |
+| ------------------ | ----------------------------------------------------------------------------- |
+| Browser to web     | Server-side identity, per-user authorization, idempotent mutations            |
+| Browser to storage | Short-lived object-scoped signed operations; no unrestricted credentials      |
+| Upload to analysis | Readback, decoded image validation, checksum/size checks, bounded derivatives |
+| Database to queue  | Transactional outbox, deterministic publication identity, retryable delivery  |
+| Worker to AI       | Validated private images, structured output, domain review rules, audit trail |
+| Web to discovery   | Signed caller/user tokens for remote adapters; provider rate limits/cache     |
+| Scan to core       | Versioned events, inbox deduplication, completion projection                  |
 
 ## Current quality attributes
 
-- **Durability:** accepted scans survive browser refreshes and Redis outages
-  because PostgreSQL owns scan and outbox state.
-- **Idempotency:** mutating commands and deterministic job identities limit
-  duplicate rows and duplicate provider spend.
-- **Auditability:** model, prompt version, delivery attempt, token usage,
-  duration, errors, candidates, and reviewed corrections are retained.
-- **Catalog provenance:** selected MusicBrainz release-group/release MBIDs,
-  source URL, and fetch time enrich internal UUID-based records without making
-  the provider schema authoritative.
-- **Cost control:** image normalization, worker concurrency, disabled analysis
-  without a configured key, and usage summaries bound accidental provider use.
-- **Evolvability:** web, worker, domain, contracts, and provider adapters have
-  explicit package boundaries without distributed-system overhead.
+Accepted work survives browser refreshes and queue outages because PostgreSQL
+owns durable state. Idempotency limits duplicate effects. Model/prompt versions,
+source/crop provenance, attempts, corrections, and usage remain auditable.
+Quotas and bounded concurrency limit spend. Remaining physical-device, private
+AI, and operational acceptance evidence is tracked in the roadmap, not implied
+by these implementation controls.

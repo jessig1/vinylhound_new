@@ -1,10 +1,11 @@
 # Scan lifecycle
 
-**Status: Current**
+**Type: reference. Status: current.**
 
 The scan pipeline separates a fast, durable HTTP transaction from slow and
-billable image analysis. PostgreSQL is the source of truth throughout; Redis is
-an at-least-once delivery mechanism rather than the authoritative job record.
+billable image analysis. PostgreSQL is the source of truth throughout; BullMQ/Redis
+locally and SQS in cloud environments deliver jobs at least once; neither is
+the authoritative job record.
 
 ## End-to-end sequence
 
@@ -15,7 +16,7 @@ sequenceDiagram
   participant Web as Next.js web/API
   participant Store as Object storage
   participant DB as PostgreSQL
-  participant Queue as Redis/BullMQ
+  participant Queue as BullMQ or SQS
   participant Worker as Analysis worker
   participant AI as OpenAI API
 
@@ -44,13 +45,27 @@ sequenceDiagram
   Web-->>UI: Identified, needs_review, unresolved, or failed
   User->>UI: Confirm or correct candidate
   UI->>Web: Confirm and choose collection or wishlist
-  Web->>DB: Atomically upsert album/release, library item, confirmation
+  Web->>DB: Commit pending confirmation and scan.confirmed.v1
+  Web-->>UI: Confirmation pending
+  Worker->>Queue: Dispatch scan.confirmed.v1
+  Queue->>Worker: Deliver to core consumer
+  Worker->>DB: Core transaction: catalog/library + receipt + completion event
+  Worker->>Queue: Dispatch confirmation.completed.v1
+  Queue->>Worker: Deliver to scan consumer
+  Worker->>DB: Project confirmation as completed
+  UI->>Web: Poll pending confirmation
+  Web-->>UI: Completed library item
 ```
 
-The web response does not wait for the queue or provider. A crash after Redis
+The web response does not wait for the queue or provider. A crash after the queue
 accepts a job but before the outbox row is marked published can cause another
 publication attempt, but the deterministic job ID and attempt-state check avoid
 a second paid analysis for the same live attempt.
+
+The diagram abbreviates scan/core as one PostgreSQL participant. Each hop uses
+its own role-scoped transaction; there is no cross-schema transaction. Core's
+receipt deduplicates delivery and publishes completion. Pending confirmation
+is separate from scan analysis status. See [ADR-0028](../decisions/0028-async-scan-confirmation.md).
 
 ## Scan state machine
 
@@ -70,12 +85,16 @@ stateDiagram-v2
   unresolved --> queued: explicit retry
   identified --> [*]
   needs_review --> [*]
+  identified --> canceled: dismiss if unconfirmed
+  needs_review --> canceled: dismiss if unconfirmed
+  unresolved --> canceled: dismiss
+  failed --> canceled: dismiss
   canceled --> [*]
 ```
 
 Cancellation during an in-flight provider call does not abort that request. The
-attempt may finish and persist its result, but cancellation prevents future
-attempts. This is an accepted proportionality tradeoff documented in ADR-0006.
+provider request may still incur cost; durable cancellation prevents the result
+from returning the scan to an active state. This is an accepted proportionality tradeoff documented in ADR-0006.
 
 ## Multi-view and batch semantics
 
@@ -89,13 +108,13 @@ record does not fail the other scans in the batch.
 
 ## Retry ownership
 
-| Failure                                                 | Owner            | Behavior                                                            |
-| ------------------------------------------------------- | ---------------- | ------------------------------------------------------------------- |
-| Redis unavailable during publication                    | Outbox publisher | Leave the PostgreSQL row pending and try again later                |
-| Provider timeout, rate limit, or 5xx                    | BullMQ delivery  | Retry with bounded attempts and backoff; append delivery audit data |
-| Invalid image, refusal, or schema failure               | Worker/domain    | Persist a visible terminal result; do not retry indefinitely        |
-| User wants a new attempt after `failed` or `unresolved` | User command     | Create logical attempt N+1 and reuse completed images               |
-| `needs_review` result                                   | User review      | Confirm or correct it; do not spend on an automatic retry           |
+| Failure                                                 | Owner                          | Behavior                                                            |
+| ------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------- |
+| Queue unavailable during publication                    | Outbox publisher               | Leave the PostgreSQL row pending and try again later                |
+| Provider timeout, rate limit, or 5xx                    | Queue delivery (BullMQ or SQS) | Retry with bounded attempts and backoff; append delivery audit data |
+| Invalid image, refusal, or schema failure               | Worker/domain                  | Persist a visible terminal result; do not retry indefinitely        |
+| User wants a new attempt after `failed` or `unresolved` | User command                   | Create logical attempt N+1 and reuse completed images               |
+| `needs_review` result                                   | User review                    | Confirm or correct it; do not spend on an automatic retry           |
 
 ## Observability keys
 

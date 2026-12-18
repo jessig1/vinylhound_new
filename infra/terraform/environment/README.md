@@ -1,5 +1,9 @@
 # AWS environment
 
+> Retained reference copy. Live infrastructure/state and deployment writes are
+> owned by [vinylhound-platform](https://github.com/jessig1/vinylhound-platform).
+> Use that repository's current runbooks before applying or deploying.
+
 This Terraform root owns the isolated ECS staging environment. Development and
 production have dedicated sibling roots; do not use Terraform workspaces.
 

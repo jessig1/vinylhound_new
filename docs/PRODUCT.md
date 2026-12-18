@@ -1,5 +1,7 @@
 # Product definition
 
+**Type: reference.** See the [documentation index](README.md) for related tasks.
+
 ## Problem
 
 Record collectors often encounter an album away from a desktop catalog. Typing small or stylized cover text is slow, and front-cover recognition does not always reveal the exact edition. VinylHound should make capture effortless while remaining honest about uncertainty.

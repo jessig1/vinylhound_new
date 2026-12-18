@@ -1,5 +1,9 @@
 # Just-in-time production environment
 
+> Retained reference copy. Live infrastructure/state and deployment writes are
+> owned by [vinylhound-platform](https://github.com/jessig1/vinylhound-platform).
+> Use that repository's current runbooks before applying or deploying.
+
 This root retains private S3, Aurora Serverless v2, SQS, secrets, DNS
 validation, alarms, and state. Setting `environment_active=true` adds NAT,
 two ARM EKS nodes, Kubernetes control plane/add-ons, an internal ALB,

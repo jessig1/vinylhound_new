@@ -82,7 +82,7 @@ export default async function ScansPage() {
           <h2>No scans yet.</h2>
           <p>Scan a cover to see its match history here.</p>
           <Link className="primary-button" href="/scan">
-            <Icon name="camera" size={18} /> Scan a record
+            <Icon name="camera" size={18} /> Scan an album
           </Link>
         </section>
       )}

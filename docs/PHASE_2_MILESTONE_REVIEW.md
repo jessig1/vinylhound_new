@@ -1,5 +1,9 @@
 # Phase 2 milestone review: P2.1-P2.4
 
+**Type: historical evidence.** Findings describe the revision/date reviewed, not
+current task status. Use [the roadmap](ROADMAP.md) for current gates and
+[the documentation index](README.md) for current guidance.
+
 Reviewed 2026-09-05 against the repository, GitHub configuration and workflow
 runs, and the AWS account. Repository implementation is complete for P2.1-P2.4.
 The remaining work is account-level administration and live rehearsal, except

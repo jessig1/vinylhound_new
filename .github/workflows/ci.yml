@@ -31,6 +31,9 @@ jobs:
       # fails the job; only a failed install or cancellation stops these checks.
       - run: npm run format:check
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      - name: Check documentation links and handoff limits
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run check:docs
       - run: npm run lint
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       - run: npm run typecheck

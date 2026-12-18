@@ -20,7 +20,7 @@ import { Icon } from "../ui";
  * pressing claim. The catalog reference carries `releaseId: null` for the same
  * reason — it names the album concept only (ADR-0019).
  */
-function toPlacement(album: DiscoveryAlbumDetail, list: LibraryList) {
+export function toPlacement(album: DiscoveryAlbumDetail, list: LibraryList) {
   return {
     artist: album.artist,
     title: album.title,

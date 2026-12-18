@@ -9,7 +9,6 @@ import { getServerContext } from "@/server/context";
 
 import { LibraryGrid } from "./library-grid";
 import { LibraryToolbar } from "./library-toolbar";
-import { SavedMusicNav } from "./saved-music-nav";
 import { Icon } from "./ui";
 
 export async function LibraryPage({
@@ -48,8 +47,6 @@ export async function LibraryPage({
           <p>{description}</p>
         </div>
       </header>
-
-      <SavedMusicNav current={list} />
 
       <LibraryToolbar
         list={list}
@@ -94,7 +91,7 @@ export async function LibraryPage({
             </Link>
           ) : (
             <Link className="primary-button" href="/scan">
-              <Icon name="camera" size={18} /> Scan a record
+              <Icon name="camera" size={18} /> Scan an album
             </Link>
           )}
         </section>

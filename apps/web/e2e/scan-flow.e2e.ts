@@ -476,6 +476,20 @@ test("identifies a misnamed cover photo and confirms it into the collection", as
     "Automated Test Pressing",
   );
 
+  await page.getByRole("button", { name: "Wrong album" }).click();
+  await expect(page.getByText("Marked as the wrong album")).toBeVisible();
+  await page.goto("/dashboard");
+  const rejectedRow = page.locator(`[data-scan-id="${finalScanId}"]`);
+  await expect(rejectedRow.getByText("Marked wrong")).toBeVisible();
+  await expect(rejectedRow.getByRole("button", { name: /Add to/ })).toHaveCount(
+    0,
+  );
+  await rejectedRow.getByRole("link", { name: "Review result" }).click();
+  await expect(page).toHaveURL(new RegExp(`/scans/${finalScanId}$`));
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Wrong album" })).toBeVisible();
+  await page.getByRole("button", { name: /Automated Test Pressing/ }).click();
+
   await page
     .getByRole("button", { name: "Confirm and add to collection" })
     .click();
@@ -493,6 +507,15 @@ test("identifies a misnamed cover photo and confirms it into the collection", as
 
   // Scan rows remain navigable at phone widths, including after confirmation.
   await page.goto("/dashboard");
+  const originalViewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 360, height: 780 });
+  await expect(
+    page.getByRole("link", { name: /Automated Test Pressing/ }).last(),
+  ).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    360,
+  );
+  await page.setViewportSize(originalViewport);
   await page.locator(`a.scan-row[href="/scans/batch/${finalBatchId}"]`).click();
   await expect(page.getByRole("heading", { name: "1 record" })).toBeVisible();
   await page.goto("/scans");

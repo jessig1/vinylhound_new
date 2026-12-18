@@ -1,5 +1,9 @@
 # D02 preparation: capture_test_d0 video review
 
+**Type: historical evidence.** Findings describe the revision/date reviewed, not
+current task status. Use [the roadmap](ROADMAP.md) for current gates and
+[the documentation index](README.md) for current guidance.
+
 Date: 2026-10-01. Review and recommendations only; no detector change or D02
 completion is claimed.
 

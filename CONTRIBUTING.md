@@ -17,31 +17,21 @@ Security vulnerabilities must not be filed as public issues. Follow
 
 ## Local development
 
-Requirements are Node.js 22 or newer, npm 10 or newer, Docker, and Docker
-Compose.
+Follow [local development](docs/guides/local-development.md) for prerequisites,
+configuration, services, migrations, and expected results. Use the
+[documentation index](docs/README.md) for task-specific reading.
 
-```bash
-npm install
-copy .env.example .env
-docker compose up -d
-npm run db:migrate
-npm run dev
-```
+Before opening a pull request, run `npm run check` on the final change. For
+application changes, also run `npm run build`.
 
-On macOS or Linux, use `cp .env.example .env`. Run the worker separately with
-`npm run dev:worker`.
+`npm run check` includes local documentation links/anchors and handoff limits.
+External URLs and historical outgoing links are excluded; see
+[checker scope](scripts/docs/README.md).
 
-Before opening a pull request, run:
-
-```bash
-npm run check
-npm run build
-```
-
-Use these exact checks, including after the final documentation/handoff edit.
-Do not override Prettier's line-ending setting or discount a known formatting
-failure. `.gitattributes`, EditorConfig, and Prettier require LF text files on
-every platform, even when Windows Git uses `core.autocrlf=true`. An existing
+Run the applicable checks after the final documentation or handoff edit.
+Use the configured Prettier line-ending policy. `.gitattributes`, EditorConfig,
+and Prettier require LF text files on every platform, even when Windows Git
+uses `core.autocrlf=true`. An existing
 checkout can still contain old CRLF files: run `npm run format` once and review
 the diff to normalize them; fresh checkouts use LF automatically.
 

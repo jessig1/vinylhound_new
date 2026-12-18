@@ -1,5 +1,7 @@
 # Testing and AI evaluations
 
+**Type: guide/reference.** See the [documentation index](README.md) for related tasks.
+
 ## Test layers
 
 - Unit: pure domain policy, normalization, state transitions, schema validation.
@@ -105,21 +107,10 @@ completed batch links after refresh. The queue counts retained photo/preview
 bytes and reserves the uncompressed source while encoding against a 32 MiB
 local limit. Real phone/webcam memory and detector accuracy remain P5.2 work.
 
-For local camera and upload trials, use `http://localhost:3000/scan` on the
-development computer or HTTPS from another device. HTTP LAN/WSL addresses do
-not expose camera or image hashing APIs. Browser UUID generation falls back
-to `getRandomValues` when `randomUUID` is absent, allowing drafts and review
-actions to render. The scan-flow upload/review regression disables native
-UUIDs throughout the journey; a separate test checks clear guidance when
-image hashing is unavailable.
-
-`npm run dev` uses HTTP; localhost supports these browser APIs without TLS.
-For explicit local HTTPS, stop that server and run `npm run dev:https` before
-opening `https://localhost:3000/scan`. Next.js generates development
-certificates on first use. On Windows, the command limits mkcert to the
-operating system trust store because Java's protected certificate store can
-otherwise cause Next.js to fall back to HTTP. Confirm that the server prints
-an HTTPS URL.
+For local camera, HTTPS, and network-origin setup, use
+[local development](guides/local-development.md#camera-and-https) and
+[troubleshooting](guides/troubleshooting.md). Browser regression coverage
+disables native UUIDs and checks guidance when hashing is unavailable.
 
 ## Scan outcome signals (ADR-0035)
 
@@ -182,6 +173,12 @@ Include common, obscure, reissue, compilation, similarly titled, text-free, dama
 
 For local development, a manual smoke test on the same difficult image plus 5-10 known albums is sufficient to validate the initial Sol/prompt-v2 path. Before public rollout or later model, prompt, detail, preprocessing, latency, or cost optimization, record the formal baseline, candidate, dataset version, metric deltas, and accepted tradeoff.
 
+## Documentation checks
+
+`npm run check:docs` validates local Markdown targets, heading anchors, and
+handoff size. It runs in local `npm run check` and independently in CI.
+See [checker scope and regression tests](../scripts/docs/README.md).
+
 ## Current commands
 
 ```bash
@@ -189,6 +186,7 @@ npm run test
 npm run typecheck
 npm run lint
 npm run check
+npm run check:docs
 npm run check:contracts -- --base origin/main
 npm run build
 npm run test:integration

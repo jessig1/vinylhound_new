@@ -1,6 +1,6 @@
 # Session handoff
 
-Updated 2026-12-17. Follow [AGENTS.md](../AGENTS.md#multi-agent-handoff).
+Updated 2026-12-18. Follow [AGENTS.md](../AGENTS.md#multi-agent-handoff).
 Read linked history only when relevant.
 
 ## Current state
@@ -8,9 +8,9 @@ Read linked history only when relevant.
 - Phase 4 is complete. Phase 5 follows [the roadmap](roadmap/phase-5-capture-ai-discovery.md)
   and [detection iterations](roadmap/p5.1-album-detection-iterations.md).
 - PR [#50](https://github.com/jessig1/vinylhound_new/pull/50) is merged at
-  `cb738d789a31615d50745314829e118f0e67d3e2` (verified via GitHub this session).
+  `cb738d789a31615d50745314829e118f0e67d3e2` (verified during the prior handoff task).
   Manual-first capture, scan accuracy, wrong-album feedback, and stale-batch
-  recovery are implemented. Checkout started on `main` at `32f8a86`.
+  recovery are implemented. Base application revision is `32f8a86`.
 - Public automatic capture remains default-off. Physical-device evidence and
   private labeled baseline work remain open. Synthetic tests do not prove
   detector recall or AI accuracy. See ADR-0034/0035 and the roadmap.
@@ -21,20 +21,33 @@ Read linked history only when relevant.
 
 ## Active task and resume point
 
-- Security task `p-0.0.56` merged in PR #63. See [issue #56](https://github.com/jessig1/vinylhound_new/issues/56) and [issue #64](https://github.com/jessig1/vinylhound_new/issues/64) for scan evidence and main-branch results. Issue #29 closed after staging rehearsal and authenticated smoke evidence.
+- Security task `p-0.0.56` merged in PR #63. See [issue #56](https://github.com/jessig1/vinylhound_new/issues/56) and [issue #64](https://github.com/jessig1/vinylhound_new/issues/64) for scan evidence and main-branch results. Issue #29 was closed after its staging rehearsal and authenticated smoke evidence.
 
-- `p-0.0.54`: compact shared handoff and archived history.
-  [Issue #54](https://github.com/jessig1/vinylhound_new/issues/54) holds delivery
-  evidence and the PR link. Branch: `docs/compact-agent-handoff`. Local checks passed; PR delivery and
-  exact-SHA workflow monitoring remain pending (see issue #54 for results).
-- Finish documentation task delivery: checks, focused commit/PR, and exact-SHA
-  workflow monitoring. Do not merge the PR.
-- For feature continuation: run the manual-first physical webcam/device trial
-  using [the gate evaluation](CAPTURE_GATE_EVALUATION.md), tracked in #51.
-- Continue D02's consented raw corpus and verified labels using
-  [the baseline guide](CAPTURE_BASELINE_D02.md). Follow ADR-0034's paired
-  D07/D08a comparison; D04 is dropped. Measure model license, size, and device
-  latency before integration. Public automatic capture remains gated.
+- `p-0.0.61` adds a [workflow guide](AGENT_WORKFLOW.md) and nine
+  [reusable prompts](prompts/README.md). [Issue #61](https://github.com/jessig1/vinylhound_new/issues/61)
+  holds verification and delivery evidence. The templates are in `667a001` on
+  documentation PR [#58](https://github.com/jessig1/vinylhound_new/pull/58).
+  The follow-up branch `docs/ai-workflow-finish` links the templates from the
+  project README and aligns contributor checks with AGENTS.md.
+- Complete or verify the workflow task's PR checks through issue #61. Agent
+  workflow advice and prompt templates are loaded on demand.
+- `p-3.4.5` (Codex) added the dashboard intake panel. Claude then reworked it
+  on the maintainer's direction on 2026-12-17. The rework is in `667a001` on #58:
+  an "Add an album" block centred in the upper third with a live Spotify
+  suggestion search (artists open their discography; albums save to collection
+  or wishlist inline or open for detail) beside the "Scan an album" button;
+  slate-blue/sage/light-gray tokens app-wide; Favorites and Playlists hidden
+  from navigation and record pages; the Collection/Wishlist toggle strip
+  removed; a Spotify type-ahead in manual scan review. Discover stays in both
+  navigation layouts. [Issue #59](https://github.com/jessig1/vinylhound_new/issues/59)
+  records the published commit in [PR #60](https://github.com/jessig1/vinylhound_new/pull/60).
+  PRs #55, #58, and #60 are open. Earlier CI and Security runs passed. Check the
+  PRs for current outcomes. Recurring Platform findings are tracked in
+  [issue #56](https://github.com/jessig1/vinylhound_new/issues/56).
+- Feature continuation: run the manual-first physical webcam/device trial using
+  [the gate evaluation](CAPTURE_GATE_EVALUATION.md), tracked in #51, then continue
+  D02's consented raw corpus/labels via [the baseline guide](CAPTURE_BASELINE_D02.md).
+  ADR-0034 pairs D07/D08a; D04 is dropped. Public automatic capture stays gated.
 
 ## Open gates and tracked work
 
@@ -58,16 +71,21 @@ Read linked history only when relevant.
 
 ## Verification and workspace
 
-- `npm run check` passed: formatting, lint, type checks, 57 test files / 561 tests.
-  Documentation-only task; no application build needed. Historical green runs
-  are not current checks.
-- Pre-existing edits in `apps/web/src/app/globals.css`,
-  `apps/web/src/app/scans/[scanId]/page.tsx`, and `package-lock.json` belong to
-  other work. Preserve them. Existing handoff incident notes are archived intact.
+- After the Claude rework: typecheck, Prettier, touched-file ESLint, `vitest`
+  (561 tests), and all workspace builds passed; dashboard, suggestion panel
+  (real Spotify data), collection, wishlist, scan, and manual review pages were
+  screenshot-checked in headless Chromium at 1280 px. The `discover.e2e.ts`
+  dashboard test was rewritten for the suggestion panel and passed on desktop
+  Chromium with its axe check. Claude reported a root ESLint blocker due to an
+  old validation checkout inside `tmp/`. That path was absent on 2026-12-18.
+- This session's isolated `npm run check` and workspace build passed. The
+  documentation checker examined 130 Markdown files. See #61 for delivery.
+- The app and lockfile edits in `667a001` belong to the dashboard work. The
+  workflow follow-up covers documentation. See the monthly log for context.
 - Use an isolated database for integration: a development worker can claim test
   outbox rows. Keep OpenAI credentials empty in tests.
-- Machine guidance: [CLAUDE.md](../CLAUDE.md) and [README.md](../README.md).
-  Inspect the current shell before applying WSL notes.
+- Setup: [local development](guides/local-development.md); conditional machine notes:
+  [troubleshooting](guides/troubleshooting.md). Inspect the current shell first.
 - [Archive index](handoff/archive/README.md),
   [complete original](handoff/archive/2026-12-17-legacy.md), and
   [current monthly log](handoff/archive/2026-12.md).

@@ -1,7 +1,7 @@
 # Agent task delivery
 
 This is the completion procedure for coding agents working in VinylHound.
-[AGENTS.md](../AGENTS.md) makes it mandatory for both Codex and Claude. It is an
+[AGENTS.md](../AGENTS.md) makes it mandatory for Codex, Claude, and Gemini. It is an
 agent responsibility during task execution; it does not install an unattended
 GitHub bot or scheduled monitor.
 
@@ -70,12 +70,11 @@ After every task push:
 1. Record the actual pushed SHA (`git rev-parse HEAD`) and confirm the remote
    branch points to it. Inspect workflow triggers and PR checks to determine
    which runs are expected. Reuse the current PR instead of opening duplicates.
-2. List the runs for that SHA, for example:
-   `gh run list --repo jessig1/vinylhound_new --commit <sha>`.
-   Inspect an individual run with `gh run view <run-id> --repo
-jessig1/vinylhound_new`. Use structured JSON when selecting runs and inspecting
-   jobs. Include workflow-dispatched downstream runs when the task's delivery
-   path triggers them; verify they actually deploy/test the intended revision.
+2. List runs for that SHA with the compact status query in the
+   [workflow guide](AGENT_WORKFLOW.md#verify-efficiently). Inspect individual
+   runs with `gh run view <run-id> --repo jessig1/vinylhound_new` and use
+   structured output for job and attempt status. Follow downstream workflows
+   when the delivery path dispatches them and verify the intended revision.
 3. Poll until all applicable workflows finish. Keep user updates flowing while
    waiting. Re-enumerate runs before concluding so a delayed workflow or rerun
    is not missed; inspect the latest attempt and relevant job conclusions.

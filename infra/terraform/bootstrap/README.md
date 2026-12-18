@@ -1,5 +1,9 @@
 # Terraform bootstrap
 
+> Retained reference copy. Live infrastructure/state and deployment writes are
+> owned by [vinylhound-platform](https://github.com/jessig1/vinylhound-platform).
+> Use that repository's current runbooks before applying or deploying.
+
 **Transferred to [vinylhound-platform](https://github.com/jessig1/vinylhound-platform)
 as of 2026-09-23 (P4.3 Task 3)** — apply from that repository's copy of this
 root going forward. This copy is kept for reference only; a plan-only

@@ -33,15 +33,16 @@ export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const title = scan.topCandidate?.title ?? "Untitled scan";
-  const href = scan.batchId
-    ? `/scans/batch/${scan.batchId}`
-    : `/scans/${scan.scanId}`;
+  const markedWrong = Boolean(scan.suggestionWrong);
+  const reviewHref = `/scans/${scan.scanId}`;
+  const href =
+    scan.batchId && !markedWrong ? `/scans/batch/${scan.batchId}` : reviewHref;
   const canAct = !scan.confirmedList && DISMISSIBLE_STATUSES.has(scan.status);
-  const canConfirm = canAct && scan.topCandidate;
+  const candidateToConfirm = canAct && !markedWrong ? scan.topCandidate : null;
 
   async function addToList(list: LibraryList) {
-    if (!scan.topCandidate || pending) return;
-    const candidate = scan.topCandidate;
+    if (!candidateToConfirm || pending) return;
+    const candidate = candidateToConfirm;
     setPending(true);
     setError(null);
     try {
@@ -128,8 +129,12 @@ export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
           <h3>{title}</h3>
           <p>{scan.topCandidate?.artist ?? "No candidate yet"}</p>
         </div>
-        <span className={`status ${statusTone(scan.status)}`}>
-          {scan.status === "identified" ? (
+        <span
+          className={`status ${markedWrong ? "status--error" : statusTone(scan.status)}`}
+        >
+          {markedWrong ? (
+            <Icon name="info" size={14} />
+          ) : scan.status === "identified" ? (
             <Icon name="check" size={14} />
           ) : (
             <Icon name="clock" size={14} />
@@ -148,9 +153,15 @@ export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
         <p className="scan-activity-item__confirmed" role="status">
           <Icon name="check" size={14} /> Added to your {scan.confirmedList}
         </p>
-      ) : canAct ? (
+      ) : null}
+      {markedWrong || canAct ? (
         <div className="scan-activity-item__actions">
-          {canConfirm ? (
+          {markedWrong ? (
+            <Link className="text-button" href={reviewHref}>
+              Review result <Icon name="arrowRight" size={14} />
+            </Link>
+          ) : null}
+          {candidateToConfirm ? (
             <>
               <button
                 className="text-button"
@@ -171,14 +182,16 @@ export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
               </button>
             </>
           ) : null}
-          <button
-            className="text-button text-button--danger"
-            disabled={pending}
-            onClick={dismiss}
-            type="button"
-          >
-            {pending ? "Dismissing…" : "Dismiss"}
-          </button>
+          {canAct ? (
+            <button
+              className="text-button text-button--danger"
+              disabled={pending}
+              onClick={dismiss}
+              type="button"
+            >
+              {pending ? "Dismissing…" : "Dismiss"}
+            </button>
+          ) : null}
         </div>
       ) : null}
       {error ? (

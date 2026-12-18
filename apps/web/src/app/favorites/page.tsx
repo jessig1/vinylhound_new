@@ -10,7 +10,6 @@ import { getServerContext } from "@/server/context";
 import { LibraryGrid } from "../library-grid";
 import { firstValue } from "../library-page";
 import { LibraryToolbar } from "../library-toolbar";
-import { SavedMusicNav } from "../saved-music-nav";
 import { Icon } from "../ui";
 
 export const dynamic = "force-dynamic";
@@ -49,8 +48,6 @@ export default async function FavoritesPage({
           </p>
         </div>
       </header>
-
-      <SavedMusicNav current="favorites" />
 
       <LibraryToolbar query={query ?? ""} sort={sort} title="Your favorites" />
 

@@ -1,5 +1,7 @@
 # Security and privacy
 
+**Type: reference.** See the [documentation index](README.md) for related tasks.
+
 ## Data classification
 
 Album photos are user content. They may unintentionally include faces, addresses, receipts, reflections, geolocation EXIF, or other private material. API keys, session tokens, signed URLs, and storage credentials are secrets. Collection and wishlist data are private by default.
@@ -56,23 +58,23 @@ collection record, not an ephemeral service, so indefinite retention while
 an account exists is the expected behavior. `DELETE /account` (ADR-0014,
 mechanism updated by ADR-0029) performs an ordered hard delete of every
 user-owned database row and best-effort deletes the corresponding S3 objects
-(original, analysis, thumbnail); it defers the hard delete briefly if a scan
+(original, analysis, thumbnail, and linked crop when present); it defers the hard delete briefly if a scan
 confirmation is still mid-flight (ADR-0029), but every user-owned row is
 still deleted once that settles, with no user action required. Shared
 catalog rows (`albums`, `releases`) are never deleted, since other users'
 library items may reference them. A future backup/lifecycle policy
 should also cover backups and any orphaned S3 objects a failed best-effort
-delete leaves behind (`docs/HANDOFF.md`'s known gaps). `store: false` is set
+delete leaves behind (see [cleanup operations](operations/monitoring.md#abandoned-uploads)). `store: false` is set
 for OpenAI responses, but provider account data controls must also be
 reviewed.
 
 ## Before multi-user/public deployment
 
-Add a threat model, authorization integration tests, dependency/container
-scanning, secret scanning, abuse controls, and an incident-response
-contact/process. Account export/deletion is implemented (ADR-0014); a
-published privacy notice describing this policy in user-facing terms is
-still needed.
+Review the threat model, cross-user authorization coverage, dependency/container
+scan results, secret scanning, abuse controls, and incident response before
+release. Account export/deletion and the `/privacy` notice are implemented;
+verify them against the release behavior. Implementation does not close the
+manual security/operational drills tracked in [the roadmap](ROADMAP.md).
 
 ## GitHub security automation
 

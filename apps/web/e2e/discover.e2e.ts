@@ -114,13 +114,51 @@ async function search(page: Page, query: string) {
   }).toPass();
 }
 
-test("searches artists, albums and tracks from one free-text box", async ({
+test("dashboard suggests artists and albums as you type and hands off to Discover", async ({
   page,
 }) => {
   await stubDiscovery(page);
 
-  await page.goto("/discover");
-  await search(page, "miles davis");
+  await page.goto("/dashboard");
+  const main = page.getByRole("main");
+  await expect(
+    main.getByRole("link", { name: "Scan an album" }),
+  ).toHaveAttribute("href", "/scan");
+  await expect(
+    page.getByRole("navigation").getByRole("link", { name: "Discover" }),
+  ).toBeVisible();
+
+  const input = main.getByLabel("Search artists or albums");
+  await expect(async () => {
+    await input.fill("");
+    await input.fill("miles davis");
+    await expect(
+      page.getByRole("button", { name: "Clear search" }),
+    ).toBeVisible({ timeout: 1_000 });
+  }).toPass();
+
+  // An artist suggestion opens its discography; an album can be saved from
+  // the panel itself or opened for detail.
+  const suggestions = page.getByLabel("Suggestions");
+  await expect(
+    suggestions.locator(`a[href="/discover/artists/${milesId}"]`),
+  ).toBeVisible();
+  await expect(
+    suggestions.locator(`a[href="/discover/albums/${kindOfBlueId}"]`),
+  ).toBeVisible();
+  await expect(
+    suggestions.getByRole("button", { name: "Add Kind of Blue to wishlist" }),
+  ).toBeVisible();
+  await expect(
+    suggestions.getByRole("button", {
+      name: "Add Kind of Blue to collection",
+    }),
+  ).toBeVisible();
+
+  await suggestions
+    .getByRole("link", { name: "See all results for “miles davis”" })
+    .click();
+  await expect(page).toHaveURL(/\/discover\?q=miles(%20|\+)davis/);
 
   await expect(page.getByRole("heading", { name: "Artists" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Albums" })).toBeVisible();

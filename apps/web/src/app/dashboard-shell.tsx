@@ -10,11 +10,9 @@ import { BrandMark, Icon, type IconName } from "./ui";
 
 const navigation: { href: string; label: string; icon: IconName }[] = [
   { href: "/dashboard", label: "Home", icon: "home" },
+  { href: "/discover", label: "Discover", icon: "search" },
   { href: "/collection", label: "Collection", icon: "collection" },
   { href: "/wishlist", label: "Wishlist", icon: "heart" },
-  { href: "/favorites", label: "Favorites", icon: "star" },
-  { href: "/playlists", label: "Playlists", icon: "playlist" },
-  { href: "/discover", label: "Discover", icon: "search" },
 ];
 
 function useDisplayName() {
@@ -37,6 +35,8 @@ export function DashboardShell({
   wishlistCount: number;
 }) {
   const pathname = usePathname();
+  const inDiscover =
+    pathname === "/discover" || pathname.startsWith("/discover/");
   const displayName = toDisplayName(useDisplayName());
   const initials = displayName
     .split(" ")
@@ -61,19 +61,18 @@ export function DashboardShell({
             <Icon name="camera" size={21} />
           </span>
           <span>
-            <strong>Scan a record</strong>
+            <strong>Scan an album</strong>
             <small>Camera or upload</small>
           </span>
           <Icon name="chevronRight" size={18} />
         </Link>
 
         <nav className="sidebar__nav" aria-label="Main navigation">
-          <p>Library</p>
+          <p>Browse</p>
           {navigation.map((item) => {
             const active =
               pathname === item.href ||
-              (item.href === "/playlists" &&
-                pathname.startsWith("/playlists/"));
+              (item.href === "/discover" && inDiscover);
             return (
               <Link
                 className={active ? "is-active" : ""}
@@ -141,9 +140,9 @@ export function DashboardShell({
           <span>Collection</span>
         </Link>
         <Link
-          className={pathname === "/discover" ? "is-active" : ""}
+          className={inDiscover ? "is-active" : ""}
           href="/discover"
-          aria-current={pathname === "/discover" ? "page" : undefined}
+          aria-current={inDiscover ? "page" : undefined}
         >
           <Icon name="search" />
           <span>Discover</span>
@@ -151,7 +150,7 @@ export function DashboardShell({
         <Link
           className="mobile-nav__scan"
           href="/scan"
-          aria-label="Scan a record"
+          aria-label="Scan an album"
           aria-current={pathname === "/scan" ? "page" : undefined}
         >
           <span>

@@ -1,6 +1,8 @@
 # API and job contracts
 
-This is the intended HTTP surface for the first vertical slice. Runtime schemas belong in `packages/contracts`; generated OpenAPI should eventually be derived from the same source.
+**Type: reference.** See the [documentation index](README.md) for related tasks.
+
+This reference describes the implemented HTTP and job/event surface. Runtime schemas belong in `packages/contracts`; generated OpenAPI should eventually be derived from the same source.
 
 The create-scan, request-upload, complete-upload, submit, scan-status,
 confirmation, retry, cancel, batch, scan-list, catalog-search, library
