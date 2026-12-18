@@ -21,19 +21,22 @@ Read linked history only when relevant.
 
 ## Active task and resume point
 
-- `p-0.0.57`: documentation cleanup on `docs/documentation-guide`.
-  [Issue #57](https://github.com/jessig1/vinylhound_new/issues/57) records validation,
-  PR, pushed SHA, and final workflow evidence. This task is stacked on unmerged
-  [PR #55](https://github.com/jessig1/vinylhound_new/pull/55) (`p-0.0.54`).
-- Documentation now has a [task index](README.md), local guides, current
-  architecture views, shorter operations runbooks, and dated evidence under
-  `docs/history/`. `npm run check:docs` validates local links/anchors and snapshot
-  limits; see [scope](../scripts/docs/README.md). No product/architecture decision changed.
-- Finish this task's exact-SHA PR workflow monitoring; post-push
-  results belong in issue #57. Do not merge either PR.
-- Prior delivery: PR #55's CI/Security passed; discovery/worker container scans
-  failed, tracked in [#56](https://github.com/jessig1/vinylhound_new/issues/56).
-  Recheck those scans for this task; do not claim a healthy pipeline.
+- `p-3.4.5` (Codex) added the dashboard intake panel. Claude then reworked it
+  on the maintainer's direction (2026-12-17, uncommitted in the shared checkout):
+  an "Add an album" block centred in the upper third with a live Spotify
+  suggestion search (artists open their discography; albums save to collection
+  or wishlist inline or open for detail) beside the "Scan an album" button;
+  slate-blue/sage/light-gray tokens app-wide; Favorites and Playlists hidden
+  from navigation and record pages; the Collection/Wishlist toggle strip
+  removed; a Spotify type-ahead in manual scan review. Discover stays in both
+  navigation layouts. [Issue #59](https://github.com/jessig1/vinylhound_new/issues/59)
+  holds p-3.4.5 evidence; the rework is not yet committed or recorded there.
+- The branch builds on documentation PR [#58](https://github.com/jessig1/vinylhound_new/pull/58),
+  which builds on [#55](https://github.com/jessig1/vinylhound_new/pull/55). Both earlier
+  PRs passed CI and Security. The worker and discovery image scans failed with
+  findings tracked in [#56](https://github.com/jessig1/vinylhound_new/issues/56).
+- Finish task-branch verification and monitor the pushed SHA. Record results in
+  #59. Follow the task issue and PR for the current merge and validation status.
 - Feature continuation: run the manual-first physical webcam/device trial using
   [the gate evaluation](CAPTURE_GATE_EVALUATION.md), tracked in #51, then continue
   D02's consented raw corpus/labels via [the baseline guide](CAPTURE_BASELINE_D02.md).
@@ -61,11 +64,13 @@ Read linked history only when relevant.
 
 ## Verification and workspace
 
-- Isolated `npm run check` and `npm run build` passed: 57 application test files /
-  561 tests, 3 documentation checker tests, and local links/anchors across 119
-  Markdown files. See issue #57 for final exact-SHA workflow evidence.
-- Shared-checkout validation encountered unrelated frontend formatting changes;
-  task checks used a separate checkout with committed dependencies and no secrets.
+- After the Claude rework: typecheck, Prettier, touched-file ESLint, `vitest`
+  (561 tests), and all workspace builds passed; dashboard, suggestion panel
+  (real Spotify data), collection, wishlist, scan, and manual review pages were
+  screenshot-checked in headless Chromium at 1280 px. The `discover.e2e.ts`
+  dashboard test was rewritten for the suggestion panel and passed on desktop
+  Chromium with its axe check. Root `eslint .` currently fails on an untracked
+  `tmp/docs-validation/node_modules` left behind by a docs check; delete it.
 - Concurrent `apps/web` edits and `package-lock.json` belong to other work; use
   `git status` and preserve them. Existing incident notes remain archived intact.
 - Use an isolated database for integration: a development worker can claim test

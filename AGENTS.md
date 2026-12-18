@@ -6,6 +6,14 @@ This file is durable guidance for humans and coding agents working in this repos
 
 Read `README.md`, then use [docs/README.md](docs/README.md) to load only task-relevant guides and references. Architecture decisions live in `docs/decisions/`; add an ADR when a change affects service boundaries, persistence, public contracts, or providers.
 
+## Working efficiently
+
+Scope reads and tool output to the task. Use an isolated checkout for concurrent
+work, run focused checks while iterating, and reuse evidence that still applies
+to the final revision. See the [workflow guide](docs/AGENT_WORKFLOW.md) as needed.
+When a task uses a [prompt template](docs/prompts/README.md), load the selected
+template only.
+
 ## Multi-agent handoff
 
 OpenAI Codex is the primary implementation agent; Claude is the continuation and

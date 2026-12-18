@@ -5,16 +5,12 @@ import type { LibraryItemResult } from "@vinylhound/contracts";
 import {
   DatabaseCommandError,
   getLibraryItemForUser,
-  listPlaylistMembershipForItem,
-  listPlaylistsForUser,
 } from "@vinylhound/database";
 
 import { requireUserId } from "@/server/auth";
 import { getServerContext } from "@/server/context";
 
-import { AddToPlaylist } from "../../add-to-playlist";
 import { CoverArt } from "../../cover-art";
-import { FavoriteToggle } from "../../favorite-toggle";
 import { toneForId } from "../../library-album-card";
 import { AddLibraryCopy } from "../../library-copy-add";
 import { LibraryCopyEditor } from "../../library-copy-editor";
@@ -48,14 +44,6 @@ export default async function LibraryItemPage({
     throw error;
   });
 
-  const [{ playlists }, memberships] = await Promise.all([
-    listPlaylistsForUser(context.database.core, { userId }),
-    listPlaylistMembershipForItem(context.database.core, {
-      userId,
-      libraryItemId: item.id,
-    }),
-  ]);
-
   const { release } = item;
   const wishlist = item.list === "wishlist";
   const facts = releaseFacts(item);
@@ -88,7 +76,6 @@ export default async function LibraryItemPage({
             <Icon name={wishlist ? "heart" : "collection"} size={14} />
             {wishlist ? "On your wishlist" : "In your collection"}
           </span>
-          <FavoriteToggle favoritedAt={item.favoritedAt} itemId={item.id} />
           {item.confirmedFromScanId ? (
             <Link
               className="text-button"
@@ -162,15 +149,6 @@ export default async function LibraryItemPage({
               <AddLibraryCopy copyCount={item.copyCount} itemId={item.id} />
             </section>
           )}
-
-          <section className="settings-card">
-            <h2>Playlists</h2>
-            <AddToPlaylist
-              itemId={item.id}
-              memberships={memberships}
-              playlists={playlists}
-            />
-          </section>
 
           <section className="settings-card">
             <h2>Manage this record</h2>

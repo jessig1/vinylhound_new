@@ -20,6 +20,7 @@ The [project README](../README.md) describes the product and quick start.
 | Configure public repository settings          | [Public repository operations](PUBLIC_REPOSITORY.md)                 | [Support](../SUPPORT.md)                                                                                                             |
 | Choose the next task                          | [Roadmap](ROADMAP.md)                                                | [Phase 5](roadmap/phase-5-capture-ai-discovery.md)                                                                                   |
 | Continue an AI session                        | [AGENTS.md](../AGENTS.md), then [handoff](HANDOFF.md)                | [Task delivery](AGENT_DELIVERY.md)                                                                                                   |
+| Brief an AI agent or review its work          | [Prompt templates](prompts/README.md)                                | [AI workflow guide](AGENT_WORKFLOW.md)                                                                                               |
 | Investigate an earlier decision or experiment | [ADRs](decisions/README.md)                                          | [Historical evidence index](history/README.md)                                                                                       |
 
 ## Document roles and authority

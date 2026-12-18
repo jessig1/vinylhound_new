@@ -15,6 +15,7 @@ import {
   SearchCatalogReleasesResponseSchema,
   type CatalogReference,
   type CatalogReleaseCandidate,
+  type DiscoveryAlbum,
   type GetScanResponse,
   type ScanCandidateResult,
 } from "@vinylhound/contracts";
@@ -22,6 +23,11 @@ import {
 import { createUuid } from "../../../browser/uuid";
 import { Icon } from "../../ui";
 import { setSuggestionWrong } from "../../scan-feedback";
+import {
+  DiscoveryUnavailableError,
+  fetchDiscoveryAlbum,
+  searchDiscovery,
+} from "../../discover/discovery-client";
 
 type Draft = {
   artist: string;
@@ -70,6 +76,11 @@ const emptyDraft: Draft = {
 // setting the pipeline's actual confirmation-to-library latency target.
 const CONFIRMATION_STALE_AFTER_MS = 20_000;
 
+// Debounce Spotify lookups so every keystroke doesn't fire a request, and
+// skip single-character queries that are too broad to be useful.
+const DISCOVERY_SEARCH_DEBOUNCE_MS = 350;
+const DISCOVERY_SEARCH_MIN_LENGTH = 2;
+
 export default function ScanResultPage() {
   const { scanId } = useParams<{ scanId: string }>();
   const startManually = useSearchParams().get("manual") === "1";
@@ -95,6 +106,14 @@ export default function ScanResultPage() {
   const [catalogPending, setCatalogPending] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [catalogSearched, setCatalogSearched] = useState(false);
+  const [discoveryQuery, setDiscoveryQuery] = useState("");
+  const [discoveryResults, setDiscoveryResults] = useState<DiscoveryAlbum[]>(
+    [],
+  );
+  const [discoveryPending, setDiscoveryPending] = useState(false);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const [discoverySearched, setDiscoverySearched] = useState(false);
+  const [discoveryOpen, setDiscoveryOpen] = useState(false);
   const [markError, setMarkError] = useState<string | null>(null);
   const [pollVersion, setPollVersion] = useState(0);
   // P4.2 Task 3: a pending confirmation also has confirmedAt set (the
@@ -183,6 +202,48 @@ export default function ScanResultPage() {
     }
   }, [startManually, scan?.status]);
 
+  useEffect(() => {
+    const query = discoveryQuery.trim();
+    if (query.length < DISCOVERY_SEARCH_MIN_LENGTH) {
+      setDiscoveryPending(false);
+      setDiscoverySearched(false);
+      setDiscoveryResults([]);
+      setDiscoveryError(null);
+      return;
+    }
+    let cancelled = false;
+    setDiscoveryPending(true);
+    setDiscoveryError(null);
+    const timer = setTimeout(() => {
+      void searchDiscovery(query, { type: "album" })
+        .then((results) => {
+          if (cancelled) return;
+          setDiscoveryResults(results.albums);
+          setDiscoverySearched(true);
+          setDiscoveryOpen(true);
+        })
+        .catch((caught: unknown) => {
+          if (cancelled) return;
+          setDiscoveryResults([]);
+          setDiscoverySearched(true);
+          setDiscoveryError(
+            caught instanceof DiscoveryUnavailableError
+              ? caught.message
+              : caught instanceof Error
+                ? caught.message
+                : "Spotify search failed.",
+          );
+        })
+        .finally(() => {
+          if (!cancelled) setDiscoveryPending(false);
+        });
+    }, DISCOVERY_SEARCH_DEBOUNCE_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [discoveryQuery]);
+
   function selectCandidate(candidate: ScanCandidateResult) {
     setSelectedCandidateId(candidate.id);
     setDraft((current) => ({
@@ -194,6 +255,11 @@ export default function ScanResultPage() {
     setCatalogReference(null);
     setCatalogResults([]);
     setCatalogSearched(false);
+    setDiscoveryQuery("");
+    setDiscoveryResults([]);
+    setDiscoverySearched(false);
+    setDiscoveryError(null);
+    setDiscoveryOpen(false);
   }
 
   async function markSuggestion(suggestionWrong: boolean) {
@@ -223,6 +289,11 @@ export default function ScanResultPage() {
     setCatalogReference(null);
     setCatalogResults([]);
     setCatalogSearched(false);
+    setDiscoveryQuery("");
+    setDiscoveryResults([]);
+    setDiscoverySearched(false);
+    setDiscoveryError(null);
+    setDiscoveryOpen(false);
     artistInput.current?.focus();
   }
 
@@ -259,6 +330,43 @@ export default function ScanResultPage() {
       );
     } finally {
       setCatalogPending(false);
+    }
+  }
+
+  async function selectDiscoveryAlbum(album: DiscoveryAlbum) {
+    setDiscoveryOpen(false);
+    setDiscoveryError(null);
+    editDraft(
+      {
+        artist: album.artist,
+        title: album.title,
+        releaseYear: album.releaseYear?.toString() ?? "",
+        releaseDate: album.releaseDate ?? "",
+        format: album.albumType === "album" ? "" : album.albumType,
+      },
+      true,
+    );
+    setCatalogReference({
+      provider: "spotify",
+      releaseGroupId: album.id,
+      releaseId: null,
+      sourceUrl: album.externalUrl,
+      fetchedAt: new Date().toISOString(),
+    });
+    // Spotify's search result omits label/barcode; the album's own page
+    // carries them, so fetch it to fill in the rest of the details.
+    try {
+      const detail = await fetchDiscoveryAlbum(album.id);
+      editDraft(
+        {
+          label: detail.label ?? "",
+          barcode: detail.barcode ?? "",
+        },
+        true,
+      );
+    } catch {
+      // The core match (artist/title/year) is already filled in; missing
+      // label/barcode is not worth surfacing as an error here.
     }
   }
 
@@ -866,6 +974,87 @@ export default function ScanResultPage() {
               ))}
             </div>
           ) : null}
+
+          <div className="review-section-heading">
+            <p className="field-help">
+              Not sure of the exact title? Search Spotify by artist or album
+              name and pick the right one to fill in the details below.
+            </p>
+          </div>
+          <div className="field field--wide discovery-combobox">
+            <label>
+              <span>Search Spotify</span>
+              <input
+                aria-expanded={discoveryOpen && discoveryResults.length > 0}
+                autoComplete="off"
+                onBlur={() => {
+                  // Delay so a click on a dropdown option registers first --
+                  // blur fires before the option's click handler otherwise.
+                  setTimeout(() => setDiscoveryOpen(false), 150);
+                }}
+                onChange={(event) => {
+                  setDiscoveryQuery(event.target.value);
+                  setDiscoveryOpen(true);
+                }}
+                onFocus={() => {
+                  if (discoveryResults.length) setDiscoveryOpen(true);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") setDiscoveryOpen(false);
+                }}
+                placeholder="Artist or album name"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-controls="discovery-listbox"
+                value={discoveryQuery}
+              />
+            </label>
+            {discoveryOpen &&
+            (discoveryPending || discoveryError || discoverySearched) ? (
+              <div
+                className="discovery-dropdown"
+                id="discovery-listbox"
+                role="listbox"
+              >
+                {discoveryPending ? (
+                  <p className="discovery-dropdown__status">
+                    Searching Spotify…
+                  </p>
+                ) : discoveryError ? (
+                  <p className="discovery-dropdown__status" role="alert">
+                    {discoveryError}
+                  </p>
+                ) : discoveryResults.length ? (
+                  discoveryResults.map((album) => (
+                    <button
+                      className="discovery-dropdown__option"
+                      key={album.id}
+                      onClick={() => void selectDiscoveryAlbum(album)}
+                      role="option"
+                      aria-selected={
+                        catalogReference?.provider === "spotify" &&
+                        catalogReference.releaseGroupId === album.id
+                      }
+                      type="button"
+                    >
+                      <strong>{album.title}</strong>
+                      <small>
+                        {[album.artist, album.releaseYear]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </small>
+                    </button>
+                  ))
+                ) : (
+                  <p className="discovery-dropdown__status">
+                    No matches found. Try just the artist or just the album
+                    name.
+                  </p>
+                )}
+              </div>
+            ) : null}
+          </div>
+
           <div className="review-fields">
             <label className="field field--wide">
               <span>Artist</span>
