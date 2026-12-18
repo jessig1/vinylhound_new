@@ -21,6 +21,8 @@ Read linked history only when relevant.
 
 ## Active task and resume point
 
+- Security task `p-0.0.56` merged in PR #63. See [issue #56](https://github.com/jessig1/vinylhound_new/issues/56) and [issue #64](https://github.com/jessig1/vinylhound_new/issues/64) for scan evidence and main-branch results. Issue #29 closed after staging rehearsal and authenticated smoke evidence.
+
 - `p-0.0.54`: compact shared handoff and archived history.
   [Issue #54](https://github.com/jessig1/vinylhound_new/issues/54) holds delivery
   evidence and the PR link. Branch: `docs/compact-agent-handoff`. Local checks passed; PR delivery and
