@@ -17,19 +17,9 @@ Security vulnerabilities must not be filed as public issues. Follow
 
 ## Local development
 
-Requirements are Node.js 22 or newer, npm 10 or newer, Docker, and Docker
-Compose.
-
-```bash
-npm install
-copy .env.example .env
-docker compose up -d
-npm run db:migrate
-npm run dev
-```
-
-On macOS or Linux, use `cp .env.example .env`. Run the worker separately with
-`npm run dev:worker`.
+Follow [local development](docs/guides/local-development.md) for prerequisites,
+configuration, services, migrations, and expected results. Use the
+[documentation index](docs/README.md) for task-specific reading.
 
 Before opening a pull request, run:
 
@@ -37,6 +27,10 @@ Before opening a pull request, run:
 npm run check
 npm run build
 ```
+
+`npm run check` includes local documentation links/anchors and handoff limits.
+External URLs and historical outgoing links are excluded; see
+[checker scope](scripts/docs/README.md).
 
 Use these exact checks, including after the final documentation/handoff edit.
 Do not override Prettier's line-ending setting or discount a known formatting

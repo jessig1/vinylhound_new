@@ -4,7 +4,7 @@ This file is durable guidance for humans and coding agents working in this repos
 
 ## Start here
 
-Read `README.md`, then the relevant file under `docs/`. Architecture decisions live in `docs/decisions/`; add an ADR when a change affects service boundaries, persistence, public contracts, or providers.
+Read `README.md`, then use [docs/README.md](docs/README.md) to load only task-relevant guides and references. Architecture decisions live in `docs/decisions/`; add an ADR when a change affects service boundaries, persistence, public contracts, or providers.
 
 ## Multi-agent handoff
 
@@ -70,8 +70,9 @@ such as "do not commit" overrides this default for that task.
 - `npm install` — install all workspace dependencies.
 - `docker compose up -d` — start local PostgreSQL, Redis, and object storage.
 - `npm run dev` — start the web application.
-- `npm run dev:worker` — start the background worker skeleton.
+- `npm run dev:worker` — start the background worker.
 - `npm run dev:discovery` — start the standalone discovery service (staging/production only; unused by default local development, which keeps the in-process adapters — ADR-0025).
+- `npm run check:docs` — validate local documentation links/anchors and handoff limits.
 - `npm run check` — run formatting, linting, type checks, and tests.
 - `npm run check:contracts` — prove contract compatibility with the previous deployed version (needs git; CI runs it as its own step).
 - `npm run build` — build all implemented workspaces.
@@ -85,7 +86,7 @@ such as "do not commit" overrides this default for that task.
 - `packages/domain` owns provider- and framework-independent business rules.
 - `packages/ai`, `packages/catalog`, `packages/storage`, and `packages/queue` expose ports and provider adapters.
 - `packages/service-auth` owns the signed-token mechanism internal services use to assert caller identity and the acting user, together, to each other.
-- `packages/database` owns migrations and database access once persistence is implemented.
+- `packages/database` owns migrations, scan/core schemas, role-scoped connections, and repositories.
 
 Dependencies should point inward: apps may depend on packages; provider packages may depend on contracts/domain; domain must not depend on apps, databases, queues, or web frameworks.
 
@@ -116,4 +117,4 @@ specifier will fail to resolve in `apps/web`. See ADR-0020.
 - Add unit tests for domain rules and integration tests at provider boundaries.
 - Add representative, consented images to a private eval dataset rather than the public repository.
 - Run `npm run check` before handing off a change. Run `npm run build` for application changes.
-- Keep docs synchronized with behavior; record meaningful tradeoffs in an ADR.
+- Keep docs synchronized with behavior; record meaningful tradeoffs in an ADR. Follow the document roles in [docs/README.md](docs/README.md#document-roles-and-authority); link authoritative detail rather than copying it. Keep historical evidence out of current runbooks.

@@ -1,5 +1,9 @@
 # Capture replay root-cause analysis: 2026-12-12
 
+**Type: historical evidence.** Findings describe the revision/date reviewed, not
+current task status. Use [the roadmap](ROADMAP.md) for current gates and
+[the documentation index](README.md) for current guidance.
+
 Status: exploratory evidence behind
 [ADR-0034](decisions/0034-manual-first-capture-and-detector-resequencing.md).
 It is not P5.1-D02's labeled baseline and not a

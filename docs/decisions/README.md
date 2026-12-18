@@ -1,5 +1,9 @@
 # Architecture decision records
 
+**Type: decision index.** Accepted decisions govern design; historical context
+is not a current deployment inventory. See [architecture](../ARCHITECTURE.md)
+for implemented behavior and [operations](../OPERATIONS.md) for procedures.
+
 ADRs capture decisions that are expensive to reverse or easy to forget. Use the next number, state the context and options, record the decision and consequences, and mark superseded records rather than rewriting history.
 
 - [ADR-0001: Modular monolith with asynchronous worker](0001-modular-monolith.md)
@@ -15,7 +19,7 @@ ADRs capture decisions that are expensive to reverse or easy to forget. Use the 
 - [ADR-0011: Direct library management stays list/notes only; confirmed items cannot be hard-deleted](0011-direct-library-management.md)
 - [ADR-0012: Library search/sort/export match the displayed release, not the stored album row](0012-library-search-filter-export.md)
 - [ADR-0013: Clerk provides production authentication](0013-clerk-authentication.md)
-- [ADR-0014: Account export is metadata-only JSON; account deletion is an ordered hard delete](0014-account-export-and-deletion.md)
+- [ADR-0014: Account export is metadata-only JSON; account deletion is an ordered hard delete](0014-account-export-and-deletion.md); deletion mechanism amended by ADR-0029/0030
 - [ADR-0015: Run production-shaped AWS environments just in time](0015-jit-aws-platform.md)
 - [ADR-0016: Use tiered AWS runtimes with SQS as the cloud queue](0016-tiered-aws-runtime-and-sqs.md)
 - [ADR-0017: Dismissing a scan result reuses `cancelScan`; the dashboard acts on scans directly](0017-dismiss-scan-results.md)

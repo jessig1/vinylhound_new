@@ -1,5 +1,7 @@
 # Delivery roadmap
 
+**Type: roadmap.** See the [documentation index](README.md) for related tasks.
+
 This file is the entry point only. Each phase's full detail — task
 checklists, exit criteria, and (once work starts) dated completion notes —
 lives in its own file under `docs/roadmap/`, split so no single file grows
@@ -32,9 +34,10 @@ Phase 2 platform blockers. Full detail:
 ## Phase 2 — AWS platform engineering and public readiness
 
 Phase 2 promotes the MVP to a secure, cost-bounded public project deployed
-from GitHub Actions. Infrastructure code and workflows are implemented in
-this repository; AWS/GitHub activation and operational rehearsals require the
-target accounts and therefore remain release gates. Full detail, including
+from GitHub Actions. Runtime definitions are implemented; live infrastructure/state and deployment
+workflows are owned by [vinylhound-platform](https://github.com/jessig1/vinylhound-platform).
+Retained copies here are references. AWS/GitHub operational rehearsals require
+the target accounts and remain release gates. Full detail, including
 P2.1-P2.6's task checklists:
 [phase-2-platform-engineering.md](roadmap/phase-2-platform-engineering.md).
 The remaining manual/maintainer-gated work is tracked in issues #8-#15.
@@ -54,6 +57,10 @@ improvement before measuring it. Retaining or returning to the monolith is a
 valid outcome.
 
 ### Sequence and gates
+
+The sequence below records Phase 3/4 delivery ordering. Those implementation
+milestones are complete as listed in the tables; use Phase 5 and open manual
+issues to choose new work.
 
 - Phase 2 remains incomplete, tracked in issues #11-#15. Phase 3 can proceed
   locally and in development without restarting production activation.

@@ -1,7 +1,7 @@
 # Agent task delivery
 
 This is the completion procedure for coding agents working in VinylHound.
-[AGENTS.md](../AGENTS.md) makes it mandatory for both Codex and Claude. It is an
+[AGENTS.md](../AGENTS.md) makes it mandatory for Codex, Claude, and Gemini. It is an
 agent responsibility during task execution; it does not install an unattended
 GitHub bot or scheduled monitor.
 

@@ -1,6 +1,9 @@
 # Continuous capture: research and improvement plan
 
-Date: 2026-09-19. Status: proposal; no application changes implemented.
+**Type: historical evidence.** Original proposal dated 2026-09-19, with later
+implementation amendments below. The then-current recommendations are retained
+for context. Use [the Phase 5 plan](roadmap/phase-5-capture-ai-discovery.md) and
+ADR-0034 for current sequence and [architecture](ARCHITECTURE.md) for behavior.
 
 Implementation update, 2026-09-29: [P5.1 Tasks 1-3](roadmap/phase-5-capture-ai-discovery.md)
 implement an experimental local geometry/tracking pipeline and linked analysis

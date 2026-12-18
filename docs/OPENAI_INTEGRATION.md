@@ -1,5 +1,7 @@
 # OpenAI integration
 
+**Type: reference.** See the [documentation index](README.md) for related tasks.
+
 ## API choice
 
 VinylHound uses the server-side OpenAI Responses API with image inputs and Structured Outputs. It does not call the consumer ChatGPT application. The API can accept image inputs and generate JSON-shaped output; the official JavaScript SDK can parse a response directly against a Zod schema.
@@ -35,9 +37,10 @@ Model confidence is not a calibrated probability. It is one signal for review ro
 
 Normalize provider failures into timeout, rate limit, provider unavailable, invalid image, refusal, schema invalid, and unknown. Retry only transient categories. A schema/refusal outcome should become visible review or failure state with safe user guidance; never silently coerce malformed output.
 
-The worker is non-billable by default when `OPENAI_API_KEY` is empty. Setting a
-key enables the consumer, so use a dedicated project with explicit spend limits
-for local manual tests.
+The real worker entrypoints refuse to start with an empty `OPENAI_API_KEY`.
+Tests use `apps/worker/src/e2e-worker.ts` with a synthetic identifier and no
+provider key. For real local identification, configure a dedicated project/key
+with explicit spend limits; see [local setup](guides/local-development.md).
 
 ## Validation and optional evaluation
 

@@ -1,25 +1,28 @@
 # Domain model
 
+**Type: reference. Scope: implemented domain concepts and invariants.**
+
 ## Important distinction
 
 An `Album` is the artistic work (artist + title). A `Release` is a published edition. A `Copy` is a physical item owned by a user. Cover recognition may identify the album without proving the release or copy details. The UI and data model must preserve that uncertainty.
 
 ## Entities
 
-| Entity        | Purpose                                     | Important fields                                                             |
-| ------------- | ------------------------------------------- | ---------------------------------------------------------------------------- |
-| User          | Owner/security boundary                     | id, created_at                                                               |
-| ScanBatch     | Groups a batch submission                   | id, user_id, source, counts, created_at                                      |
-| Scan          | One logical record identification           | id, batch_id?, user_id, status, idempotency_key                              |
-| ImageAsset    | One stored image and its integrity metadata | id, scan_id, object_key, MIME, bytes, checksum, view_type?                   |
-| ScanAttempt   | Append-only provider delivery/audit record  | scan_id, logical attempt, delivery, model, prompt, response ID, usage, error |
-| Candidate     | A normalized AI/catalog candidate           | artist, title, release facts, confidence, evidence, rank                     |
-| Album         | Canonical artistic work                     | id, normalized artist/title                                                  |
-| Release       | A particular edition when known             | id, album_id, year, label, catalog number, barcode, country                  |
-| Copy          | A physical owned copy                       | id, user_id, release_id, condition, location, notes, acquired_at             |
-| LibraryItem   | User intent for a release                   | user_id, release_id, list, notes, confirmed_from_scan_id, favorited_at       |
-| Playlist      | A user-owned ordered list of saved records  | id, user_id, name (unique per user, normalized)                              |
-| PlaylistEntry | One saved record's place in a playlist      | playlist_id, library_item_id, position                                       |
+| Entity              | Purpose                                     | Important fields                                                             |
+| ------------------- | ------------------------------------------- | ---------------------------------------------------------------------------- |
+| User                | Owner/security boundary                     | id, created_at                                                               |
+| ScanBatch           | Groups a batch submission                   | id, user_id, source, counts, created_at                                      |
+| Scan                | One logical record identification           | id, batch_id?, user_id, status, idempotency_key                              |
+| ImageAsset          | One stored image and its integrity metadata | id, scan_id, object_key, MIME, bytes, checksum, view_type?                   |
+| ScanAttempt         | Append-only provider delivery/audit record  | scan_id, logical attempt, delivery, model, prompt, response ID, usage, error |
+| Candidate           | A normalized AI/catalog candidate           | artist, title, release facts, confidence, evidence, rank                     |
+| Album               | Canonical artistic work                     | id, normalized artist/title                                                  |
+| Release             | A particular edition when known             | id, album_id, year, label, catalog number, barcode, country                  |
+| Copy                | A physical owned copy                       | id, user_id, release_id, condition, location, notes, acquired_at             |
+| LibraryItem         | User intent for a release                   | user_id, release_id, list, notes, confirmed_from_scan_id, favorited_at       |
+| ConfirmationReceipt | Core inbox dedupe and completion delivery   | idempotency_key, payload, published_at                                       |
+| Playlist            | A user-owned ordered list of saved records  | id, user_id, name (unique per user, normalized)                              |
+| PlaylistEntry       | One saved record's place in a playlist      | playlist_id, library_item_id, position                                       |
 
 ## Invariants
 
@@ -50,6 +53,12 @@ collection confirmation creates a separate physical copy beneath that item,
 while repeated scans reuse the relationship. Wishlist confirmation creates no
 copy, preserving one wishlist entry per user/release.
 
+Confirmation has a separate `pending` → `completed` projection: scan accepts
+review, core applies catalog/library changes with a dedupe receipt, and scan
+consumes completion. See [the lifecycle](architecture/02-scan-lifecycle.md) and
+[ADR-0028](decisions/0028-async-scan-confirmation.md). Scan/core ownership does not
+imply a shared cross-schema transaction.
+
 ## Scan state machine
 
 ```text
@@ -59,9 +68,12 @@ awaiting_upload -> queued -> processing -> identified
                                   -> failed
 
 failed/unresolved -> queued (explicit retry)
+non-confirmed scan -> canceled (explicit cancel/dismiss where permitted)
 ```
 
-`identified` means the system has a high-confidence candidate ready for confirmation. It does not mean the user owns it or that the precise pressing is verified.
+The [contract](../packages/contracts/src/scan.ts) defines all status values;
+confirmation remains a separate projection. `identified` is displayed as
+"Suggested". `identified` means the system has a high-confidence candidate ready for confirmation. It does not mean the user owns it or that the precise pressing is verified.
 
 ## Normalization
 

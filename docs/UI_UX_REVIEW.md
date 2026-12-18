@@ -1,5 +1,9 @@
 # Incremental frontend usability review
 
+**Type: historical evidence.** Findings describe the revision/date reviewed, not
+current task status. Use [the roadmap](ROADMAP.md) for current gates and
+[the documentation index](README.md) for current guidance.
+
 Reviewed 2026-09-05 at the maintainer's request. Scope: the existing Next.js
 frontend and global CSS, with priority on phone capture and confirmation.
 No framework, dependency, backend, API, persistence, or service-boundary changes.

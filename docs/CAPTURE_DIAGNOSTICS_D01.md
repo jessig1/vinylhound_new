@@ -1,5 +1,7 @@
 # P5.1-D01: local frame-decision diagnostics
 
+**Type: guide.** See the [documentation index](README.md) for related tasks.
+
 Date: 2026-09-30. Decision: **keep the diagnostic tooling**. Detector selection,
 thresholds, capture policy, and public default-off behavior remain unchanged.
 This completes D01's synthetic tooling check, not D02's real-camera baseline.

@@ -1,5 +1,9 @@
 # Webcam capture review: 2026-09-30
 
+**Type: historical evidence.** Findings describe the revision/date reviewed, not
+current task status. Use [the roadmap](ROADMAP.md) for current gates and
+[the documentation index](README.md) for current guidance.
+
 ## Evidence and limits
 
 Reviewed sampled frames across the maintainer's private 4m05.93s screen

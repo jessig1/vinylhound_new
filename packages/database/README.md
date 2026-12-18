@@ -3,9 +3,9 @@
 This package owns PostgreSQL migrations, Drizzle schema/types, database connection
 creation, repositories, and transaction helpers.
 
-Do not let database row types escape into domain or HTTP contracts. Map rows to domain types at this boundary. The initial schema should implement the entities and invariants in `docs/DOMAIN.md`, including unique idempotency keys and append-only scan-attempt metadata.
+Do not let database row types escape into domain or HTTP contracts. Map rows to domain types at this boundary. The schema implements the entities and invariants in [the domain reference](../../docs/DOMAIN.md), including unique idempotency keys and append-only scan-attempt metadata.
 
-Schema changes are forward-only SQL migrations managed by `node-pg-migrate`. Keep
+Schema changes normally use forward-only SQL migrations managed by `node-pg-migrate`. Keep
 the Drizzle schema synchronized with every migration and never use schema push in
 shared environments. See ADR-0003 for the decision and tradeoffs.
 
@@ -31,7 +31,15 @@ BullMQ delivery number. Ranked candidates reference the successful delivery. The
 status projection maps persistence rows into the public polling contract without
 exposing provider response IDs or storage identifiers.
 
-Reviewed confirmations create or reuse normalized album/release rows and add or
-convert a library item in the same transaction. A stored request fingerprint
-supports safe idempotent replay while keeping the selected AI candidate linked to
-the human decision.
+Reviewed confirmation first commits scan-owned audit data and an outbox event.
+The core consumer creates/reuses album and release rows, applies library/copy
+changes, and records its dedupe receipt and completion event in a separate core
+transaction. Scan then projects completion. See
+[ADR-0028](../../docs/decisions/0028-async-scan-confirmation.md).
+
+Scan and core use separate schemas and least-privilege runtime roles in one
+PostgreSQL deployment. Migration access uses `DATABASE_URL`; runtime repositories
+use `SCAN_DATABASE_URL` / `CORE_DATABASE_URL` role-scoped handles. Cross-schema
+runtime grants and foreign keys were removed in 021/022 (ADR-0030). Most migrations
+are forward-only; the exceptional 021/022 down path requires the
+[rollback runbook](../../docs/operations/database-rollback.md).

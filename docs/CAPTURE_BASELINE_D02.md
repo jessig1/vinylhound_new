@@ -1,5 +1,7 @@
 # P5.1-D02: private labeling and replay baseline
 
+**Type: guide.** See the [documentation index](README.md) for related tasks.
+
 Date: 2026-10-01. Status: **tooling implemented; physical baseline pending**.
 The detector, tracker, thresholds, upload policy, and public default-off setting
 are unchanged. The October 1 video supplies qualitative regression cases, not

@@ -8,9 +8,9 @@ Read linked history only when relevant.
 - Phase 4 is complete. Phase 5 follows [the roadmap](roadmap/phase-5-capture-ai-discovery.md)
   and [detection iterations](roadmap/p5.1-album-detection-iterations.md).
 - PR [#50](https://github.com/jessig1/vinylhound_new/pull/50) is merged at
-  `cb738d789a31615d50745314829e118f0e67d3e2` (verified via GitHub this session).
+  `cb738d789a31615d50745314829e118f0e67d3e2` (verified during the prior handoff task).
   Manual-first capture, scan accuracy, wrong-album feedback, and stale-batch
-  recovery are implemented. Checkout started on `main` at `32f8a86`.
+  recovery are implemented. Base application revision is `32f8a86`.
 - Public automatic capture remains default-off. Physical-device evidence and
   private labeled baseline work remain open. Synthetic tests do not prove
   detector recall or AI accuracy. See ADR-0034/0035 and the roadmap.
@@ -21,18 +21,23 @@ Read linked history only when relevant.
 
 ## Active task and resume point
 
-- `p-0.0.54`: compact shared handoff and archived history.
-  [Issue #54](https://github.com/jessig1/vinylhound_new/issues/54) holds delivery
-  evidence and the PR link. Branch: `docs/compact-agent-handoff`. Local checks passed; PR delivery and
-  exact-SHA workflow monitoring remain pending (see issue #54 for results).
-- Finish documentation task delivery: checks, focused commit/PR, and exact-SHA
-  workflow monitoring. Do not merge the PR.
-- For feature continuation: run the manual-first physical webcam/device trial
-  using [the gate evaluation](CAPTURE_GATE_EVALUATION.md), tracked in #51.
-- Continue D02's consented raw corpus and verified labels using
-  [the baseline guide](CAPTURE_BASELINE_D02.md). Follow ADR-0034's paired
-  D07/D08a comparison; D04 is dropped. Measure model license, size, and device
-  latency before integration. Public automatic capture remains gated.
+- `p-0.0.57`: documentation cleanup on `docs/documentation-guide`.
+  [Issue #57](https://github.com/jessig1/vinylhound_new/issues/57) records validation,
+  PR, pushed SHA, and final workflow evidence. This task is stacked on unmerged
+  [PR #55](https://github.com/jessig1/vinylhound_new/pull/55) (`p-0.0.54`).
+- Documentation now has a [task index](README.md), local guides, current
+  architecture views, shorter operations runbooks, and dated evidence under
+  `docs/history/`. `npm run check:docs` validates local links/anchors and snapshot
+  limits; see [scope](../scripts/docs/README.md). No product/architecture decision changed.
+- Finish this task's exact-SHA PR workflow monitoring; post-push
+  results belong in issue #57. Do not merge either PR.
+- Prior delivery: PR #55's CI/Security passed; discovery/worker container scans
+  failed, tracked in [#56](https://github.com/jessig1/vinylhound_new/issues/56).
+  Recheck those scans for this task; do not claim a healthy pipeline.
+- Feature continuation: run the manual-first physical webcam/device trial using
+  [the gate evaluation](CAPTURE_GATE_EVALUATION.md), tracked in #51, then continue
+  D02's consented raw corpus/labels via [the baseline guide](CAPTURE_BASELINE_D02.md).
+  ADR-0034 pairs D07/D08a; D04 is dropped. Public automatic capture stays gated.
 
 ## Open gates and tracked work
 
@@ -56,16 +61,17 @@ Read linked history only when relevant.
 
 ## Verification and workspace
 
-- `npm run check` passed: formatting, lint, type checks, 57 test files / 561 tests.
-  Documentation-only task; no application build needed. Historical green runs
-  are not current checks.
-- Pre-existing edits in `apps/web/src/app/globals.css`,
-  `apps/web/src/app/scans/[scanId]/page.tsx`, and `package-lock.json` belong to
-  other work. Preserve them. Existing handoff incident notes are archived intact.
+- Isolated `npm run check` and `npm run build` passed: 57 application test files /
+  561 tests, 3 documentation checker tests, and local links/anchors across 119
+  Markdown files. See issue #57 for final exact-SHA workflow evidence.
+- Shared-checkout validation encountered unrelated frontend formatting changes;
+  task checks used a separate checkout with committed dependencies and no secrets.
+- Concurrent `apps/web` edits and `package-lock.json` belong to other work; use
+  `git status` and preserve them. Existing incident notes remain archived intact.
 - Use an isolated database for integration: a development worker can claim test
   outbox rows. Keep OpenAI credentials empty in tests.
-- Machine guidance: [CLAUDE.md](../CLAUDE.md) and [README.md](../README.md).
-  Inspect the current shell before applying WSL notes.
+- Setup: [local development](guides/local-development.md); conditional machine notes:
+  [troubleshooting](guides/troubleshooting.md). Inspect the current shell first.
 - [Archive index](handoff/archive/README.md),
   [complete original](handoff/archive/2026-12-17-legacy.md), and
   [current monthly log](handoff/archive/2026-12.md).
