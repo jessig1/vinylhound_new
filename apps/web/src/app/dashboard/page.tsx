@@ -11,7 +11,6 @@ import { getServerContext } from "@/server/context";
 
 import { CoverArt } from "../cover-art";
 import { Icon } from "../ui";
-import { UserGreeting } from "../user-greeting";
 import { ScanActivityRow } from "./scan-activity-row";
 
 export const dynamic = "force-dynamic";
@@ -48,55 +47,29 @@ export default async function DashboardPage() {
 
   return (
     <main className="dashboard-page content-page">
-      <header className="page-heading dashboard-heading">
-        <div>
-          <p className="section-kicker">
-            {new Intl.DateTimeFormat("en-US", {
-              weekday: "long",
-              month: "long",
-              day: "numeric",
-            }).format(new Date())}
-          </p>
-          <UserGreeting />
-          <p>Your shelves are looking good. Ready to add another find?</p>
+      <header className="dashboard-intake">
+        <div className="dashboard-intake__copy">
+          <h1>Add a record</h1>
+          <p>Use your camera or upload a cover photo.</p>
         </div>
-        <Link className="primary-button desktop-action" href="/scan">
-          <Icon name="camera" size={19} />
-          Scan a record
-        </Link>
-      </header>
-
-      <section className="hero-card">
-        <div className="hero-card__art" aria-hidden="true">
-          <span className="hero-record hero-record--one" />
-          <span className="hero-record hero-record--two" />
-          <span className="hero-sleeve">
-            <BrandBadge />
-          </span>
-        </div>
-        <div className="hero-card__copy">
-          <span className="pill pill--dark">
-            <Icon name="sparkle" size={14} /> Smart scanning
-          </span>
-          <h2>Found something worth remembering?</h2>
-          <p>
-            Photograph the cover and VinylHound will help you identify and file
-            it in seconds.
-          </p>
-          <Link className="light-button" href="/scan">
-            <Icon name="camera" size={18} /> Start a new scan
+        <div className="dashboard-intake__actions">
+          <Link className="primary-button" href="/scan">
+            <Icon name="camera" size={19} /> Scan a record
+          </Link>
+          <Link
+            className="text-button dashboard-intake__search"
+            href="/discover#discover-search"
+          >
+            <Icon name="search" size={17} /> Search by artist or album
           </Link>
         </div>
-      </section>
+      </header>
 
       <section className="dashboard-section">
         <div className="section-heading">
-          <div>
-            <p className="section-kicker">Your activity</p>
-            <h2>Latest scans</h2>
-          </div>
+          <h2>Latest scans</h2>
           <Link href="/scans">
-            See all <Icon name="arrowRight" size={17} />
+            Scan history <Icon name="arrowRight" size={17} />
           </Link>
         </div>
         {scans.summaries.length ? (
@@ -106,7 +79,7 @@ export default async function DashboardPage() {
             ))}
           </div>
         ) : (
-          <DashboardEmpty message="Your latest scans will appear here." />
+          <DashboardEmpty message="Your scans will appear here after you submit a cover." />
         )}
       </section>
 
@@ -127,16 +100,6 @@ export default async function DashboardPage() {
         />
       </div>
     </main>
-  );
-}
-
-function BrandBadge() {
-  return (
-    <>
-      <span>VINYL</span>
-      <strong>HOUND</strong>
-      <small>LISTEN DEEPER</small>
-    </>
   );
 }
 
@@ -163,7 +126,7 @@ function LibraryPreview({
           </p>
         </div>
         <Link href={href}>
-          View all <Icon name="arrowRight" size={17} />
+          View {title.toLowerCase()} <Icon name="arrowRight" size={17} />
         </Link>
       </div>
       {albums.length ? (

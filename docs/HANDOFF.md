@@ -21,19 +21,16 @@ Read linked history only when relevant.
 
 ## Active task and resume point
 
-- `p-0.0.57`: documentation cleanup on `docs/documentation-guide`.
-  [Issue #57](https://github.com/jessig1/vinylhound_new/issues/57) records validation,
-  PR, pushed SHA, and final workflow evidence. This task is stacked on unmerged
-  [PR #55](https://github.com/jessig1/vinylhound_new/pull/55) (`p-0.0.54`).
-- Documentation now has a [task index](README.md), local guides, current
-  architecture views, shorter operations runbooks, and dated evidence under
-  `docs/history/`. `npm run check:docs` validates local links/anchors and snapshot
-  limits; see [scope](../scripts/docs/README.md). No product/architecture decision changed.
-- Finish this task's exact-SHA PR workflow monitoring; post-push
-  results belong in issue #57. Do not merge either PR.
-- Prior delivery: PR #55's CI/Security passed; discovery/worker container scans
-  failed, tracked in [#56](https://github.com/jessig1/vinylhound_new/issues/56).
-  Recheck those scans for this task; do not claim a healthy pipeline.
+- `p-3.4.5` adds a compact dashboard panel for scanning and name search. Discover
+  is reachable from both navigation layouts. Rejected suggestions link straight
+  to their scan review. [Issue #59](https://github.com/jessig1/vinylhound_new/issues/59)
+  holds delivery evidence for `ui/dashboard-record-actions`.
+- The branch builds on documentation PR [#58](https://github.com/jessig1/vinylhound_new/pull/58),
+  which builds on [#55](https://github.com/jessig1/vinylhound_new/pull/55). Both earlier
+  PRs passed CI and Security. The worker and discovery image scans failed with
+  findings tracked in [#56](https://github.com/jessig1/vinylhound_new/issues/56).
+- Finish task-branch verification and monitor the pushed SHA. Record results in
+  #59. Follow the task issue and PR for the current merge and validation status.
 - Feature continuation: run the manual-first physical webcam/device trial using
   [the gate evaluation](CAPTURE_GATE_EVALUATION.md), tracked in #51, then continue
   D02's consented raw corpus/labels via [the baseline guide](CAPTURE_BASELINE_D02.md).
@@ -61,11 +58,11 @@ Read linked history only when relevant.
 
 ## Verification and workspace
 
-- Isolated `npm run check` and `npm run build` passed: 57 application test files /
-  561 tests, 3 documentation checker tests, and local links/anchors across 119
-  Markdown files. See issue #57 for final exact-SHA workflow evidence.
-- Shared-checkout validation encountered unrelated frontend formatting changes;
-  task checks used a separate checkout with committed dependencies and no secrets.
+- On the populated local dashboard, Chromium reported no horizontal overflow
+  at 360, 390, 768, and 1440 px. The dashboard link focused the Discover field.
+  Isolated `npm run check` and `npm run build` passed. Focused Playwright
+  accessibility, Discover navigation, and rejected-scan flows passed on mobile
+  and desktop Chromium, desktop Firefox, and mobile WebKit with synthetic data.
 - Concurrent `apps/web` edits and `package-lock.json` belong to other work; use
   `git status` and preserve them. Existing incident notes remain archived intact.
 - Use an isolated database for integration: a development worker can claim test

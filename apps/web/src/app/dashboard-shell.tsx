@@ -10,11 +10,11 @@ import { BrandMark, Icon, type IconName } from "./ui";
 
 const navigation: { href: string; label: string; icon: IconName }[] = [
   { href: "/dashboard", label: "Home", icon: "home" },
+  { href: "/discover", label: "Discover", icon: "search" },
   { href: "/collection", label: "Collection", icon: "collection" },
   { href: "/wishlist", label: "Wishlist", icon: "heart" },
   { href: "/favorites", label: "Favorites", icon: "star" },
   { href: "/playlists", label: "Playlists", icon: "playlist" },
-  { href: "/discover", label: "Discover", icon: "search" },
 ];
 
 function useDisplayName() {
@@ -37,6 +37,8 @@ export function DashboardShell({
   wishlistCount: number;
 }) {
   const pathname = usePathname();
+  const inDiscover =
+    pathname === "/discover" || pathname.startsWith("/discover/");
   const displayName = toDisplayName(useDisplayName());
   const initials = displayName
     .split(" ")
@@ -68,9 +70,10 @@ export function DashboardShell({
         </Link>
 
         <nav className="sidebar__nav" aria-label="Main navigation">
-          <p>Library</p>
+          <p>Browse</p>
           {navigation.map((item) => {
             const active =
+              (item.href === "/discover" && inDiscover) ||
               pathname === item.href ||
               (item.href === "/playlists" &&
                 pathname.startsWith("/playlists/"));
@@ -141,9 +144,9 @@ export function DashboardShell({
           <span>Collection</span>
         </Link>
         <Link
-          className={pathname === "/discover" ? "is-active" : ""}
+          className={inDiscover ? "is-active" : ""}
           href="/discover"
-          aria-current={pathname === "/discover" ? "page" : undefined}
+          aria-current={inDiscover ? "page" : undefined}
         >
           <Icon name="search" />
           <span>Discover</span>

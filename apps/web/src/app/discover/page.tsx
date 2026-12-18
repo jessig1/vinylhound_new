@@ -53,6 +53,7 @@ function DiscoverSearch() {
   const searchParams = useSearchParams();
   const initialQuery = searchParams.get("q") ?? "";
 
+  const searchInput = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState(initialQuery);
   const [results, setResults] = useState<DiscoverySearchResults>(emptyResults);
   const [searchedFor, setSearchedFor] = useState<string | null>(null);
@@ -63,6 +64,12 @@ function DiscoverSearch() {
   // One controller per in-flight search. A newer keystroke aborts the older
   // request outright, so a slow response can never overwrite a newer one.
   const inFlight = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (window.location.hash === "#discover-search") {
+      searchInput.current?.focus();
+    }
+  }, []);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -129,10 +136,10 @@ function DiscoverSearch() {
     const current = searchParams.get("q") ?? "";
     if (trimmed === current) return;
     const timer = setTimeout(() => {
-      router.replace(
-        trimmed ? `/discover?q=${encodeURIComponent(trimmed)}` : "/discover",
-        { scroll: false },
-      );
+      const path = trimmed
+        ? `/discover?q=${encodeURIComponent(trimmed)}`
+        : "/discover";
+      router.replace(`${path}${window.location.hash}`, { scroll: false });
     }, DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [query, router, searchParams]);
@@ -165,6 +172,8 @@ function DiscoverSearch() {
         <div className="discover-search-field">
           <Icon name="search" size={18} />
           <input
+            id="discover-search"
+            ref={searchInput}
             aria-label="Search artists, albums, and tracks"
             autoComplete="off"
             onChange={(event) => setQuery(event.target.value)}

@@ -114,12 +114,22 @@ async function search(page: Page, query: string) {
   }).toPass();
 }
 
-test("searches artists, albums and tracks from one free-text box", async ({
+test("dashboard links to one focused Discover search for artists, albums and tracks", async ({
   page,
 }) => {
   await stubDiscovery(page);
 
-  await page.goto("/discover");
+  await page.goto("/dashboard");
+  const main = page.getByRole("main");
+  await expect(
+    main.getByRole("link", { name: "Scan a record" }),
+  ).toHaveAttribute("href", "/scan");
+  await expect(page.getByRole("searchbox")).toHaveCount(0);
+  await expect(
+    page.getByRole("navigation").getByRole("link", { name: "Discover" }),
+  ).toBeVisible();
+  await main.getByRole("link", { name: "Search by artist or album" }).click();
+  await expect(page.getByRole("searchbox")).toBeFocused();
   await search(page, "miles davis");
 
   await expect(page.getByRole("heading", { name: "Artists" })).toBeVisible();
