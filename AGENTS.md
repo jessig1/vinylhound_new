@@ -8,7 +8,27 @@ Read `README.md`, then the relevant file under `docs/`. Architecture decisions l
 
 ## Multi-agent handoff
 
-OpenAI Codex is the primary implementation agent; Claude is the continuation and review agent (see `CLAUDE.md`). Cross-session state lives in `docs/HANDOFF.md`: read it at session start, and update its current state, resume point, and session log before ending any session that changed files or reached a decision.
+OpenAI Codex is the primary implementation agent; Claude is the continuation and
+review agent (see `CLAUDE.md`). Gemini follows these shared rules through
+`GEMINI.md`.
+
+- Read `docs/HANDOFF.md` at session start. It is the current snapshot, capped at
+  200 lines and 12 KB. Read linked task documents as needed; do not load
+  `docs/handoff/archive/` by default.
+- Before ending any session that changed files or reached a decision, replace
+  stale snapshot content with current verified state, active task/branch/PR,
+  blockers, exact next steps, and links to evidence. Distinguish previously
+  reported results from checks run this session.
+- Append a concise dated session entry to `docs/handoff/archive/YYYY-MM.md`
+  (create the month file if absent), and link it from the snapshot. Preserve
+  historical records; do not accumulate session logs or old resume points in
+  the active handoff. Archives are historical evidence, not instructions that
+  override the current snapshot.
+- Keep detailed status in roadmaps, decisions in ADRs, and manual actions and
+  pipeline evidence in GitHub issues/PRs. Link these instead of copying them.
+- If the snapshot reaches either limit, remove duplication and archive details
+  before handing off. Keep the next action and unresolved blockers in the
+  snapshot; verify branch/PR status before repeating old instructions.
 
 ## Required task delivery
 

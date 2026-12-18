@@ -33,10 +33,10 @@ Complete the shared task-delivery procedure in
 commit and push each task with its `p-<phase>.<milestone>.<task>` subject, monitor
 the pushed commit's Actions runs, and create/update issues for failures.
 
-Before ending any session that changed files or reached a decision, update
-`docs/HANDOFF.md`: current verified state, work completed, the next resume
-point, and a session-log entry. That file is the only memory shared across
-agents; if it is stale, the next session inherits a false picture.
+Follow the shared handoff discipline in [AGENTS.md](AGENTS.md#multi-agent-handoff).
+Read the compact current snapshot at startup; consult archives only for relevant
+history. Replace stale snapshot content and append the session entry to the
+monthly archive, keeping the snapshot within 200 lines and 12 KB.
 
 ## Commands and environment
 
