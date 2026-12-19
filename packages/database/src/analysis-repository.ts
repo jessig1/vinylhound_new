@@ -1,4 +1,14 @@
-import { and, asc, desc, eq, gte, inArray, isNotNull, lt } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  lt,
+  ne,
+} from "drizzle-orm";
 
 import type {
   AlbumIdentification,
@@ -8,6 +18,7 @@ import type {
   LibraryList,
   ProviderErrorCategory,
   ReviewOutcomeReason,
+  ScanImageSummary,
 } from "@vinylhound/contracts";
 import { estimateTokenUsageCostUsd } from "@vinylhound/domain";
 
@@ -423,6 +434,34 @@ export async function getScanForUser(
   };
 }
 
+/**
+ * Just the image rows for a scan a user owns -- used by the library item page
+ * to show every submitted photo as a thumbnail, without `getScanForUser`'s
+ * extra attempt/candidate/confirmation lookups (not needed there).
+ */
+export async function listScanImagesForUser(
+  db: ScanDatabase,
+  input: { userId: string; scanId: string },
+): Promise<ScanImageSummary[]> {
+  const scan = await db.query.scans.findFirst({
+    where: and(eq(scans.id, input.scanId), eq(scans.userId, input.userId)),
+    columns: { id: true },
+  });
+  if (!scan) {
+    throw new DatabaseCommandError("not_found", "Scan not found.");
+  }
+  return db
+    .select({
+      id: imageAssets.id,
+      filename: imageAssets.filename,
+      viewType: imageAssets.viewType,
+      mimeType: imageAssets.mimeType,
+    })
+    .from(imageAssets)
+    .where(eq(imageAssets.scanId, scan.id))
+    .orderBy(asc(imageAssets.createdAt), asc(imageAssets.id));
+}
+
 function toCandidateResult(candidate: typeof scanCandidates.$inferSelect) {
   return {
     id: candidate.id,
@@ -550,16 +589,25 @@ export async function listScanSummariesForUser(
 export async function listScansForUser(
   db: ScanDatabase,
   coreDb: CoreDatabase,
-  input: { userId: string; limit: number; before?: Date },
+  input: {
+    userId: string;
+    limit: number;
+    before?: Date;
+    excludeCanceled?: boolean;
+  },
 ) {
+  const conditions = [eq(scans.userId, input.userId)];
+  if (input.before) {
+    conditions.push(lt(scans.createdAt, input.before));
+  }
+  if (input.excludeCanceled) {
+    conditions.push(ne(scans.status, "canceled"));
+  }
+
   const rows = await db
     .select({ id: scans.id, createdAt: scans.createdAt })
     .from(scans)
-    .where(
-      input.before
-        ? and(eq(scans.userId, input.userId), lt(scans.createdAt, input.before))
-        : eq(scans.userId, input.userId),
-    )
+    .where(and(...conditions))
     .orderBy(desc(scans.createdAt), desc(scans.id))
     .limit(input.limit);
 

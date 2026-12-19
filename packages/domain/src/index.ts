@@ -5,3 +5,4 @@ export * from "./favorites.ts";
 export * from "./playlists.ts";
 export * from "./library-copies.ts";
 export * from "./scan-outcome.ts";
+export * from "./official-match.ts";

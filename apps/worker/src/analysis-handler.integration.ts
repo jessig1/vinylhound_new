@@ -313,7 +313,10 @@ describe("scan analysis handler", () => {
 
   it("skips analysis for a scan canceled after it was queued", async () => {
     const submitted = await createQueuedScan();
-    await cancelScan(scanDatabase.db, { userId, scanId: submitted.record.id });
+    await cancelScan(scanDatabase.db, coreDatabase.db, {
+      userId,
+      scanId: submitted.record.id,
+    });
     let identifyCalls = 0;
     const analyze = handler(
       successfulIdentifier(identification(), () => {

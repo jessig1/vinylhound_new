@@ -207,6 +207,7 @@ export function PlaylistEditor({
                 <div className="playlist-entry__art">
                   <CoverArt
                     image={item.coverImage}
+                    officialUrl={item.officialMatch?.coverUrl}
                     title={item.release.title}
                     tone={toneForId(item.id)}
                   />

@@ -15,6 +15,7 @@ import {
   type AnalyzeScanJob,
   type CropProvenance,
   type LibraryItemResult,
+  type OfficialMatch,
 } from "@vinylhound/contracts";
 
 import { createCoreDatabase, createScanDatabase } from "./database.ts";
@@ -51,6 +52,7 @@ import {
   iterateLibraryItemsForUser,
   listFavoriteLibraryItemsForUser,
   listLibraryItemsForUser,
+  setLibraryItemOfficialMatch,
   updateLibraryCopy,
   updateLibraryItem,
 } from "./library-repository.ts";
@@ -74,6 +76,7 @@ import {
   createOrGetScan,
   getBatchForUser,
   getScanQuotaHeadroomForUser,
+  reapStaleActiveScans,
   retryScan,
   submitScan,
 } from "./scan-repository.ts";
@@ -822,6 +825,82 @@ describe("initial scan persistence schema", () => {
     await deleteTestAccount(cleanupUserId);
   });
 
+  it("reaps a stale queued/processing scan, leaves a recent one untouched, and frees its active-scan quota slot", async () => {
+    const reapUserId = randomUUID();
+    await coreDatabase.db.insert(users).values({ id: reapUserId });
+
+    const [stuck] = await scanDatabase.db
+      .insert(scans)
+      .values({
+        userId: reapUserId,
+        source: "single_upload",
+        idempotencyKey: `reap-stuck-${randomUUID()}`,
+        status: "processing",
+      })
+      .returning();
+    const [stuckAttempt] = await scanDatabase.db
+      .insert(scanAttempts)
+      .values({
+        scanId: stuck!.id,
+        attemptNumber: 1,
+        status: "processing",
+        model: "test-model",
+        promptVersion: "test-prompt-v1",
+      })
+      .returning();
+    const staleTimestamp = new Date(Date.now() - 60 * 60 * 1_000);
+    await scanDatabase.db
+      .update(scans)
+      .set({ updatedAt: staleTimestamp })
+      .where(eq(scans.id, stuck!.id));
+
+    const [recent] = await scanDatabase.db
+      .insert(scans)
+      .values({
+        userId: reapUserId,
+        source: "single_upload",
+        idempotencyKey: `reap-recent-${randomUUID()}`,
+        status: "queued",
+      })
+      .returning();
+
+    const cutoff = new Date(Date.now() - 30 * 60 * 1_000);
+    const reaped = await reapStaleActiveScans(scanDatabase.db, {
+      olderThan: cutoff,
+      limit: 50,
+    });
+    const reapedForUser = reaped.filter(
+      (result) => result.userId === reapUserId,
+    );
+
+    expect(reapedForUser).toEqual([{ scanId: stuck!.id, userId: reapUserId }]);
+
+    const [stuckStatus, recentStatus, attemptStatus] = await Promise.all([
+      scanDatabase.db.query.scans.findFirst({
+        where: eq(scans.id, stuck!.id),
+      }),
+      scanDatabase.db.query.scans.findFirst({
+        where: eq(scans.id, recent!.id),
+      }),
+      scanDatabase.db.query.scanAttempts.findFirst({
+        where: eq(scanAttempts.id, stuckAttempt!.id),
+      }),
+    ]);
+    expect(stuckStatus?.status).toBe("failed");
+    expect(stuckStatus?.completedAt).not.toBeNull();
+    expect(recentStatus?.status).toBe("queued");
+    expect(attemptStatus?.status).toBe("failed");
+    expect(attemptStatus?.errorCategory).toBe("timeout");
+
+    const headroom = await getScanQuotaHeadroomForUser(scanDatabase.db, {
+      userId: reapUserId,
+      now: new Date(),
+    });
+    expect(headroom.activeScans.used).toBe(1);
+
+    await deleteTestAccount(reapUserId);
+  });
+
   it("enforces per-user idempotency keys", async () => {
     const idempotencyKey = `duplicate-${randomUUID()}`;
     await scanDatabase.db.insert(scans).values({
@@ -1274,6 +1353,15 @@ describe("direct library item management", () => {
         scanId,
       }),
     ).toBeNull();
+
+    // It can also be dismissed outright: a confirmation whose library item
+    // was since deleted must not keep blocking `cancelScan`'s "already
+    // confirmed" guard forever (ADR-0018 again -- removed means unconfirmed).
+    const dismissed = await cancelScan(scanDatabase.db, coreDatabase.db, {
+      userId,
+      scanId,
+    });
+    expect(dismissed.record.status).toBe("canceled");
   });
 
   it("deletes a library item with no confirmation history and cascades its copies", async () => {
@@ -2288,14 +2376,14 @@ describe("batch grouping and scan lifecycle", () => {
       idempotencyKey: `cancel-submit-${randomUUID()}`,
     });
 
-    const canceled = await cancelScan(scanDatabase.db, {
+    const canceled = await cancelScan(scanDatabase.db, coreDatabase.db, {
       userId,
       scanId: scan.record.id,
     });
     expect(canceled.created).toBe(true);
     expect(canceled.record.status).toBe("canceled");
 
-    const replayedCancel = await cancelScan(scanDatabase.db, {
+    const replayedCancel = await cancelScan(scanDatabase.db, coreDatabase.db, {
       userId,
       scanId: scan.record.id,
     });
@@ -2311,7 +2399,10 @@ describe("batch grouping and scan lifecycle", () => {
     });
 
     await expect(
-      cancelScan(scanDatabase.db, { userId, scanId: scan.record.id }),
+      cancelScan(scanDatabase.db, coreDatabase.db, {
+        userId,
+        scanId: scan.record.id,
+      }),
     ).resolves.toMatchObject({ created: false });
   });
 
@@ -2324,7 +2415,7 @@ describe("batch grouping and scan lifecycle", () => {
       source: "single_upload",
       idempotencyKey: `generalized-outbox-scan-${randomUUID()}`,
     });
-    await cancelScan(scanDatabase.db, {
+    await cancelScan(scanDatabase.db, coreDatabase.db, {
       userId,
       scanId: canceledScan.record.id,
     });
@@ -2433,14 +2524,14 @@ describe("batch grouping and scan lifecycle", () => {
       confirmedList: null,
     });
 
-    const dismissed = await cancelScan(scanDatabase.db, {
+    const dismissed = await cancelScan(scanDatabase.db, coreDatabase.db, {
       userId,
       scanId: scan!.id,
     });
     expect(dismissed.created).toBe(true);
     expect(dismissed.record.status).toBe("canceled");
 
-    const replayedDismiss = await cancelScan(scanDatabase.db, {
+    const replayedDismiss = await cancelScan(scanDatabase.db, coreDatabase.db, {
       userId,
       scanId: scan!.id,
     });
@@ -2524,7 +2615,10 @@ describe("batch grouping and scan lifecycle", () => {
     expect(summaries[0]).toMatchObject({ confirmedList: "wishlist" });
 
     await expect(
-      cancelScan(scanDatabase.db, { userId, scanId: scan!.id }),
+      cancelScan(scanDatabase.db, coreDatabase.db, {
+        userId,
+        scanId: scan!.id,
+      }),
     ).rejects.toMatchObject({ code: "invalid_state" });
   });
 });
@@ -4805,5 +4899,160 @@ describe("P4.2 Task 6: durable account deletion and release_id FK policy (new AD
     );
 
     await deleteTestAccount(accountId);
+  });
+});
+
+describe("official match", () => {
+  const match = (albumId: string): OfficialMatch => ({
+    provider: "spotify",
+    albumId,
+    coverUrl: `https://i.scdn.co/image/${albumId}`,
+    sourceUrl: `https://open.spotify.com/album/${albumId}`,
+    matchedAt: "2026-12-18T14:00:00.000Z",
+  });
+
+  async function saveRecord(ownerId: string = userId) {
+    const { record } = await placeLibraryRelease(coreDatabase.db, {
+      userId: ownerId,
+      placement: {
+        artist: "Official Match Test",
+        title: `Official Match ${randomUUID()}`,
+        releaseYear: 2021,
+        label: null,
+        catalogNumber: null,
+        barcode: null,
+        releaseDate: null,
+        country: null,
+        format: null,
+        packaging: null,
+        releaseStatus: null,
+        catalogReference: null,
+        list: "collection",
+        notes: null,
+        copy: null,
+      },
+    });
+    return record.libraryItem.id;
+  }
+
+  it("starts unchecked and records a match without touching updatedAt", async () => {
+    const itemId = await saveRecord();
+    const before = await getLibraryItemForUser(
+      coreDatabase.db,
+      scanDatabase.db,
+      { userId, itemId },
+    );
+    expect(before.officialMatch).toBeNull();
+    expect(before.officialMatchCheckedAt).toBeNull();
+
+    const after = await setLibraryItemOfficialMatch(
+      coreDatabase.db,
+      scanDatabase.db,
+      {
+        userId,
+        itemId,
+        match: match("4sb0eMpDn3upAFfyi4q2rw"),
+        mode: "if_unchecked",
+      },
+    );
+    expect(after.officialMatch).toEqual(match("4sb0eMpDn3upAFfyi4q2rw"));
+    expect(after.officialMatchCheckedAt).not.toBeNull();
+    // `updatedAt` is the "recent" sort key; matching must not reshuffle a
+    // user's collection.
+    expect(after.updatedAt).toBe(before.updatedAt);
+  });
+
+  it("does not let an automatic lookup overwrite a decision already made", async () => {
+    const itemId = await saveRecord();
+    const first = await setLibraryItemOfficialMatch(
+      coreDatabase.db,
+      scanDatabase.db,
+      {
+        userId,
+        itemId,
+        match: match("4sb0eMpDn3upAFfyi4q2rw"),
+        mode: "if_unchecked",
+      },
+    );
+    const second = await setLibraryItemOfficialMatch(
+      coreDatabase.db,
+      scanDatabase.db,
+      {
+        userId,
+        itemId,
+        match: match("7yBcSzHaSQ1ymaVFLZoGnc"),
+        mode: "if_unchecked",
+      },
+    );
+    expect(second.officialMatch).toEqual(first.officialMatch);
+    expect(second.officialMatchCheckedAt).toBe(first.officialMatchCheckedAt);
+  });
+
+  it("keeps a cleared match cleared, and lets the user look again", async () => {
+    const itemId = await saveRecord();
+    await setLibraryItemOfficialMatch(coreDatabase.db, scanDatabase.db, {
+      userId,
+      itemId,
+      match: match("4sb0eMpDn3upAFfyi4q2rw"),
+      mode: "if_unchecked",
+    });
+
+    const cleared = await setLibraryItemOfficialMatch(
+      coreDatabase.db,
+      scanDatabase.db,
+      { userId, itemId, match: null, mode: "always" },
+    );
+    expect(cleared.officialMatch).toBeNull();
+    expect(cleared.officialMatchCheckedAt).not.toBeNull();
+
+    // A lookup that was already in flight must not put the match back.
+    const lateAutomatic = await setLibraryItemOfficialMatch(
+      coreDatabase.db,
+      scanDatabase.db,
+      {
+        userId,
+        itemId,
+        match: match("4sb0eMpDn3upAFfyi4q2rw"),
+        mode: "if_unchecked",
+      },
+    );
+    expect(lateAutomatic.officialMatch).toBeNull();
+
+    const again = await setLibraryItemOfficialMatch(
+      coreDatabase.db,
+      scanDatabase.db,
+      {
+        userId,
+        itemId,
+        match: match("7yBcSzHaSQ1ymaVFLZoGnc"),
+        mode: "always",
+      },
+    );
+    expect(again.officialMatch?.albumId).toBe("7yBcSzHaSQ1ymaVFLZoGnc");
+  });
+
+  it("only lets the owner change a record, and reports others as not found", async () => {
+    const itemId = await saveRecord();
+    const stranger = randomUUID();
+    await coreDatabase.db.insert(users).values({ id: stranger });
+    try {
+      await expect(
+        setLibraryItemOfficialMatch(coreDatabase.db, scanDatabase.db, {
+          userId: stranger,
+          itemId,
+          match: match("4sb0eMpDn3upAFfyi4q2rw"),
+          mode: "always",
+        }),
+      ).rejects.toMatchObject({ code: "not_found" });
+      const untouched = await getLibraryItemForUser(
+        coreDatabase.db,
+        scanDatabase.db,
+        { userId, itemId },
+      );
+      expect(untouched.officialMatch).toBeNull();
+      expect(untouched.officialMatchCheckedAt).toBeNull();
+    } finally {
+      await deleteTestAccount(stranger);
+    }
   });
 });

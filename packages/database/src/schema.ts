@@ -1,5 +1,9 @@
 import { sql } from "drizzle-orm";
-import type { CaptureMethod, CropProvenance } from "@vinylhound/contracts";
+import type {
+  CaptureMethod,
+  CropProvenance,
+  OfficialMatch,
+} from "@vinylhound/contracts";
 import {
   bigint,
   char,
@@ -684,6 +688,16 @@ export const libraryItems = pgTable(
     // A favorite is an attribute of this saved relationship, not a third
     // list (ADR-0021): set in either list, cleared with the row.
     favoritedAt: timestamp("favorited_at", { withTimezone: true }),
+    // The official release (album concept only, ADR-0019) this record was
+    // matched to, with its provider artwork; migration 027. Deliberately not
+    // part of `confirmedRelease`: that is what the user reviewed and
+    // confirmed, this is provider data attached afterward and replaceable.
+    officialMatch: jsonb("official_match").$type<OfficialMatch>(),
+    // When a lookup last ran, or the user cleared the match. Null means
+    // "never looked", which is what makes a record eligible for a lookup.
+    officialMatchCheckedAt: timestamp("official_match_checked_at", {
+      withTimezone: true,
+    }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),

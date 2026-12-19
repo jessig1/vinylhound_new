@@ -10,6 +10,8 @@ import { requireUserId } from "@/server/auth";
 import { getServerContext } from "@/server/context";
 
 import { CoverArt } from "../cover-art";
+import { uncheckedOfficialMatchIds } from "../official-match-ids";
+import { OfficialMatchResolver } from "../official-match-resolver";
 import { Icon } from "../ui";
 import { DashboardSearch } from "./dashboard-search";
 import { ScanActivityRow } from "./scan-activity-row";
@@ -24,6 +26,7 @@ export default async function DashboardPage() {
       listScansForUser(context.database.scan, context.database.core, {
         userId,
         limit: 3,
+        excludeCanceled: true,
       }),
       // The previews show three records each; the counts come separately.
       listLibraryItemsForUser(context.database.core, context.database.scan, {
@@ -96,6 +99,12 @@ export default async function DashboardPage() {
           title="Wishlist"
         />
       </div>
+      <OfficialMatchResolver
+        itemIds={uncheckedOfficialMatchIds([
+          ...collection.items,
+          ...wishlist.items,
+        ])}
+      />
     </main>
   );
 }
@@ -136,6 +145,7 @@ function LibraryPreview({
             >
               <CoverArt
                 image={item.coverImage}
+                officialUrl={item.officialMatch?.coverUrl}
                 title={item.release.title}
                 tone={toneFor(item.id)}
               />

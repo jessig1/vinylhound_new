@@ -1,0 +1,8 @@
+{
+  "frozenAt": "2026-12-18",
+  "origin": "Emitted by POST /library/official-matches since 2026-12-18 by a deployment with no discovery provider: nothing was checked, and the page keeps working without official covers.",
+  "value": {
+    "items": [],
+    "discoveryAvailable": false
+  }
+}

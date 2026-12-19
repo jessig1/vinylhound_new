@@ -25,10 +25,14 @@ export const POST = withRoute(
     const context = getServerContext();
     const userId = await requireUserId(context);
 
-    const result = await cancelScan(context.database.scan, {
-      userId,
-      scanId,
-    });
+    const result = await cancelScan(
+      context.database.scan,
+      context.database.core,
+      {
+        userId,
+        scanId,
+      },
+    );
     const response = CancelScanResponseSchema.parse({
       scanId: result.record.id,
       status: result.record.status,

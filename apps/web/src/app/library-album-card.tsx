@@ -24,6 +24,7 @@ export function LibraryAlbumCard({ item }: { item: LibraryItemResult }) {
       <div className="album-card__art-wrap">
         <CoverArt
           image={item.coverImage}
+          officialUrl={item.officialMatch?.coverUrl}
           title={release.title}
           tone={toneForId(item.id)}
         />

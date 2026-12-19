@@ -24,6 +24,36 @@ Read linked history only when relevant.
   tracked in [#51](https://github.com/jessig1/vinylhound_new/issues/51), then
   D02's consented corpus and labels via [the baseline guide](CAPTURE_BASELINE_D02.md).
 
+## Uncommitted work in the shared checkout (not on a branch or PR)
+
+- `/scan` is camera-only (auto-starting; file upload shown only when the camera
+  is unavailable) with inline Approve/Reject results polled from the batch
+  endpoint; stale restored sessions resume per record. Scan rows now open
+  `/scans/<id>`, and a saved scan opens its library album. Also uncommitted: a
+  worker sweep that fails scans stuck queued/processing (`STALE_SCAN_REAP_*`
+  settings) plus repository support, and a library discovery panel.
+- Official artwork ([ADR-0036](decisions/0036-official-album-artwork.md)):
+  saved records get a Spotify album match (cover, source, time) in
+  `library_items.official_match` (migration 027, applied to the dev database).
+  Grids, the dashboard and the profile show the official cover and fall back to
+  the user's photo; the profile lists every photo under "Your photos" and can
+  clear a match or look again. Matching is lazy (`POST /library/official-matches`,
+  a few records per page view), exact-by-ID for Spotify saves and artist+title
+  agreement otherwise, so a garbled scan title keeps the photo. Dry run on the
+  five scanned albums matched four. Not built: choosing a specific album by hand.
+- Verified 2026-12-18 (Claude): root typecheck, Prettier and ESLint on touched
+  files, 593 unit tests, `check:contracts`, all 91 database integration tests
+  (isolated database), and desktop-chromium e2e for `scan-flow`, `live-camera`,
+  `library-copies`, `library-pagination`, `discover` and the new `official-art`.
+  Failing before this work and not touched by it: the `accessibility` dashboard
+  test (`aria-expanded` on the dashboard search input) and both `saved-music`
+  tests (favorite and playlist controls were hidden from the record page). Not
+  run: worker integration, other browser profiles, responsive/device checks, a
+  review of the worker/library-discovery changes.
+- Next: review and commit this set (the maintainer owns commits). Open question:
+  a saved scan can be marked wrong only before leaving its success card or from
+  the batch review, so the mark cannot be undone from `/scans/<id>` any more.
+
 ## Open gates
 
 - [#52](https://github.com/jessig1/vinylhound_new/issues/52): deployed database

@@ -7,6 +7,7 @@ import {
   ilike,
   inArray,
   isNotNull,
+  isNull,
   or,
   sql,
   type SQL,
@@ -24,6 +25,7 @@ import {
   type LibraryCopy,
   type LibraryList,
   type LibrarySort,
+  type OfficialMatch,
   type UpdateLibraryCopy,
   type UpdateLibraryItem,
 } from "@vinylhound/contracts";
@@ -390,6 +392,54 @@ export async function updateLibraryItem(
   });
 }
 
+/**
+ * Records the outcome of an official-match lookup for one saved record: the
+ * match, or null when nothing was found or the user cleared it. Either way
+ * the record is marked checked, so it is not looked up again.
+ *
+ * `if_unchecked` is for the automatic lookup: it only writes while the record
+ * is still unchecked, so a lookup that was in flight when the user cleared the
+ * match cannot put it back. `always` is the user's own action (clear, or
+ * "look again") and overrides whatever is there.
+ *
+ * `updated_at` is left alone on purpose. It is the "recent" sort key and
+ * cursor, and attaching provider data is not an edit the user made: bumping
+ * it would reshuffle their collection every time a record was matched.
+ */
+export async function setLibraryItemOfficialMatch(
+  db: CoreDatabase,
+  scanDb: ScanDatabase,
+  input: {
+    userId: string;
+    itemId: string;
+    match: OfficialMatch | null;
+    mode: "if_unchecked" | "always";
+  },
+): Promise<LibraryItemResult> {
+  await db
+    .update(libraryItems)
+    .set({
+      officialMatch: input.match,
+      officialMatchCheckedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(libraryItems.id, input.itemId),
+        eq(libraryItems.userId, input.userId),
+        input.mode === "if_unchecked"
+          ? isNull(libraryItems.officialMatchCheckedAt)
+          : undefined,
+      ),
+    );
+  // Read back rather than trusting the update: it also covers "not yours /
+  // not found" (a not_found error) and the `if_unchecked` race (the current
+  // state, whoever wrote it).
+  return getLibraryItemForUser(db, scanDb, {
+    userId: input.userId,
+    itemId: input.itemId,
+  });
+}
+
 export async function deleteLibraryItem(
   db: CoreDatabase,
   scanDb: ScanDatabase,
@@ -694,6 +744,8 @@ async function selectLibraryItemRows(
       notes: libraryItems.notes,
       confirmedFromScanId: libraryItems.confirmedFromScanId,
       favoritedAt: libraryItems.favoritedAt,
+      officialMatch: libraryItems.officialMatch,
+      officialMatchCheckedAt: libraryItems.officialMatchCheckedAt,
       createdAt: libraryItems.createdAt,
       updatedAt: libraryItems.updatedAt,
       // Sort keys as the database orders them, so a cursor built from the
@@ -801,6 +853,10 @@ async function attachCopiesAndSerialize(
       confirmedFromScanId: row.confirmedFromScanId,
       coverImage: row.confirmedFromScanId
         ? (coverByScanId.get(row.confirmedFromScanId) ?? null)
+        : null,
+      officialMatch: row.officialMatch ?? null,
+      officialMatchCheckedAt: row.officialMatchCheckedAt
+        ? row.officialMatchCheckedAt.toISOString()
         : null,
       favoritedAt: row.favoritedAt ? row.favoritedAt.toISOString() : null,
       createdAt: row.createdAt.toISOString(),

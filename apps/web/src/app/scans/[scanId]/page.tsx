@@ -3,7 +3,7 @@
 import type { FormEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams, useSearchParams } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 
 import {
   CancelScanResponseSchema,
@@ -83,9 +83,11 @@ const DISCOVERY_SEARCH_MIN_LENGTH = 2;
 
 export default function ScanResultPage() {
   const { scanId } = useParams<{ scanId: string }>();
+  const router = useRouter();
   const startManually = useSearchParams().get("manual") === "1";
   const confirmationKey = useRef(`confirm-${createUuid()}`);
   const draftInitialized = useRef(false);
+  const loadedAlreadyCompleted = useRef<boolean | null>(null);
   const artistInput = useRef<HTMLInputElement>(null);
   const successHeading = useRef<HTMLHeadingElement>(null);
   const [scan, setScan] = useState<GetScanResponse | null>(null);
@@ -129,6 +131,20 @@ export default function ScanResultPage() {
   }, [completedAt]);
 
   useEffect(() => {
+    if (scan?.status === "canceled") router.replace("/scans");
+  }, [router, scan?.status]);
+
+  useEffect(() => {
+    if (
+      loadedAlreadyCompleted.current &&
+      scan?.confirmation?.status === "completed" &&
+      scan.confirmation.libraryItem
+    ) {
+      router.replace(`/library/${scan.confirmation.libraryItem.id}`);
+    }
+  }, [router, scan]);
+
+  useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -147,6 +163,10 @@ export default function ScanResultPage() {
         }
         const nextScan = parseResponse(GetScanResponseSchema, body);
         if (cancelled) return;
+        if (loadedAlreadyCompleted.current === null) {
+          loadedAlreadyCompleted.current =
+            nextScan.confirmation?.status === "completed";
+        }
         setScan(nextScan);
         setLoadingError(null);
         if (
@@ -637,6 +657,14 @@ export default function ScanResultPage() {
     if (!confirmation.release || !confirmation.libraryItem) {
       throw new Error("A completed confirmation is missing its release.");
     }
+    if (loadedAlreadyCompleted.current) {
+      return (
+        <LoadingState
+          title="Redirecting…"
+          message="Opening your saved album…"
+        />
+      );
+    }
     return (
       <main className="content-page scan-result-page">
         <section className="result-success-card">
@@ -718,12 +746,7 @@ export default function ScanResultPage() {
   }
   if (scan.status === "canceled") {
     return (
-      <MessageState
-        title="This scan was canceled."
-        message="No result was saved. Start a new scan to identify this record."
-        action="Start a new scan"
-        batchId={scan.batchId}
-      />
+      <LoadingState title="Redirecting…" message="This scan was dismissed." />
     );
   }
   if (scan.status === "failed") {

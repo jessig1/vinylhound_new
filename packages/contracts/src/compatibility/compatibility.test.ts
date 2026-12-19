@@ -43,6 +43,7 @@ const BROWSER_PARSED_RESPONSES = [
   "GetScanResponseSchema",
   "LibraryCopySchema",
   "PlaceLibraryReleaseResponseSchema",
+  "ResolveOfficialMatchesResponseSchema",
   "RetryScanResponseSchema",
   "SearchCatalogReleasesResponseSchema",
   "SignedImageReadSchema",

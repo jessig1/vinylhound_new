@@ -447,7 +447,7 @@ function BatchItemCard({
               </button>
             </div>
           ) : null}
-          {!canConfirm && !confirmedList && !suggestionWrong ? (
+          {confirmedList || (!canConfirm && !suggestionWrong) ? (
             <Link className="text-button" href={`/scans/${scan.scanId}`}>
               View details
             </Link>

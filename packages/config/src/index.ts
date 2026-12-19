@@ -370,6 +370,32 @@ export const QueueWorkerConfigSchema = z
       .min(1)
       .max(500)
       .default(50),
+    // A scan left `queued`/`processing` this long with no status change is
+    // reaped: marked `failed` so it stops holding an active-scan quota slot
+    // (`computeQuotaHeadroom`) and the user sees a retryable result instead
+    // of silent limbo. Unlike ABANDONED_UPLOAD_TTL_HOURS (which only ever
+    // sees scans nothing has touched yet), a job here was already
+    // dispatched, so this threshold should clear the worker's own retry
+    // backoff (`attempts: 5` with exponential backoff, plus SQS visibility
+    // timeout/redrive) before treating the scan as stuck.
+    STALE_SCAN_REAP_TTL_MINUTES: z.coerce
+      .number()
+      .int()
+      .min(5)
+      .max(10_080)
+      .default(30),
+    STALE_SCAN_REAP_POLL_INTERVAL_MS: z.coerce
+      .number()
+      .int()
+      .min(60_000)
+      .max(86_400_000)
+      .default(900_000),
+    STALE_SCAN_REAP_BATCH_SIZE: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(500)
+      .default(50),
     // P4.2 Task 6 (new ADR): an account whose deletion was requested but had
     // a `pending` scan_confirmations row at request time is finalized once
     // nothing is left pending -- this sweep's own poll cadence and batch

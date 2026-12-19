@@ -18,7 +18,7 @@ export default async function ScansPage() {
   const { summaries } = await listScansForUser(
     context.database.scan,
     context.database.core,
-    { userId, limit: MAX_SCANS_PER_PAGE },
+    { userId, limit: MAX_SCANS_PER_PAGE, excludeCanceled: true },
   );
 
   return (
@@ -37,9 +37,7 @@ export default async function ScansPage() {
         <section className="scan-list scan-list--page">
           {summaries.map((scan) => {
             const title = scan.topCandidate?.title ?? "Untitled scan";
-            const href = scan.batchId
-              ? `/scans/batch/${scan.batchId}`
-              : `/scans/${scan.scanId}`;
+            const href = `/scans/${scan.scanId}`;
             return (
               <Link
                 className="scan-row"

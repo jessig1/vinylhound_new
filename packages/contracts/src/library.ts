@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { CatalogReferenceSchema } from "./catalog.ts";
+import { DiscoveryIdSchema } from "./discovery.ts";
 
 export const LibraryListSchema = z.enum(["collection", "wishlist"]);
 export type LibraryList = z.infer<typeof LibraryListSchema>;
@@ -263,6 +264,24 @@ export const LibraryCoverImageSchema = z
   })
   .strict();
 
+/**
+ * The official release a saved record was matched to, and the artwork that
+ * goes with it. This is *album-concept* evidence only (ADR-0019): it never
+ * says which pressing the user holds, so it lives apart from the confirmed
+ * release the user reviewed and never rewrites it. It is set by the server
+ * from a discovery lookup -- no request carries one -- so `coverUrl` is always
+ * a provider URL the server itself read.
+ */
+export const OfficialMatchSchema = z
+  .object({
+    provider: z.literal("spotify"),
+    albumId: DiscoveryIdSchema,
+    coverUrl: z.url(),
+    sourceUrl: z.url(),
+    matchedAt: z.string().datetime(),
+  })
+  .strict();
+
 export const LibraryItemResultSchema = z
   .object({
     id: z.string().uuid(),
@@ -277,6 +296,13 @@ export const LibraryItemResultSchema = z
     copies: z.array(LibraryCopySchema).max(MAX_LIBRARY_COPIES_PER_ITEM),
     confirmedFromScanId: z.string().uuid().nullable(),
     coverImage: LibraryCoverImageSchema.nullable(),
+    // The official match for this record and when it was last looked for. A
+    // null `officialMatchCheckedAt` means no lookup has run yet; a lookup that
+    // found nothing (or that the user cleared) leaves `officialMatch` null with
+    // a date, so it is not repeated. Both are plain optional so a response
+    // frozen before they existed still round-trips (ADR-0022).
+    officialMatch: OfficialMatchSchema.nullable().optional(),
+    officialMatchCheckedAt: z.string().datetime().nullable().optional(),
     // When the user marked this record a favorite; null when they have not.
     // A favorite belongs to the saved relationship, whichever list it is in,
     // and disappears with the record rather than outliving it.
@@ -340,6 +366,32 @@ export const UpdateLibraryItemSchema = z
 
 export const UpdateLibraryItemResponseSchema = LibraryItemResultSchema;
 
+/** Records one request may look up; bounds the provider calls a page view can cause. */
+export const MAX_OFFICIAL_MATCH_BATCH = 12;
+
+/**
+ * Looks up official matches for records that have not been checked. Only
+ * records the caller owns and that are still unchecked are touched, so
+ * repeating a request is harmless.
+ */
+export const ResolveOfficialMatchesRequestSchema = z
+  .object({
+    itemIds: z.array(z.string().uuid()).min(1).max(MAX_OFFICIAL_MATCH_BATCH),
+  })
+  .strict();
+
+/**
+ * `items` holds the records this request looked at, as they now read.
+ * `discoveryAvailable` is false when the deployment has no discovery provider,
+ * in which case nothing was checked and the caller should not ask again soon.
+ */
+export const ResolveOfficialMatchesResponseSchema = z
+  .object({
+    items: z.array(LibraryItemResultSchema).max(MAX_OFFICIAL_MATCH_BATCH),
+    discoveryAvailable: z.boolean(),
+  })
+  .strict();
+
 export const DeleteLibraryItemResponseSchema = z
   .object({
     id: z.string().uuid(),
@@ -366,6 +418,13 @@ export type ScanConfirmationSummary = z.infer<
 >;
 export type ConfirmScanResponse = z.infer<typeof ConfirmScanResponseSchema>;
 export type LibraryCoverImage = z.infer<typeof LibraryCoverImageSchema>;
+export type OfficialMatch = z.infer<typeof OfficialMatchSchema>;
+export type ResolveOfficialMatchesRequest = z.infer<
+  typeof ResolveOfficialMatchesRequestSchema
+>;
+export type ResolveOfficialMatchesResponse = z.infer<
+  typeof ResolveOfficialMatchesResponseSchema
+>;
 export type LibraryItemResult = z.infer<typeof LibraryItemResultSchema>;
 export type GetLibraryResponse = z.infer<typeof GetLibraryResponseSchema>;
 export type GetFavoritesResponse = z.infer<typeof GetFavoritesResponseSchema>;

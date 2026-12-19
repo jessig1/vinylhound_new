@@ -1,56 +1,11 @@
 import { expect, test } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
-import sharp from "sharp";
 
-const uploadInput = 'input[aria-label="Upload photos"]';
-
-let coverJpeg: Buffer;
-let backJpeg: Buffer;
-let spineJpeg: Buffer;
-
-test.beforeAll(async () => {
-  coverJpeg = await sharp({
-    create: { width: 512, height: 512, channels: 3, background: "#7a2c1d" },
-  })
-    .jpeg()
-    .toBuffer();
-  backJpeg = await sharp({
-    create: { width: 512, height: 512, channels: 3, background: "#2c3e7a" },
-  })
-    .jpeg()
-    .toBuffer();
-  spineJpeg = await sharp({
-    create: { width: 128, height: 512, channels: 3, background: "#3e7a2c" },
-  })
-    .jpeg()
-    .toBuffer();
-});
-
-test("bounds pending photos and accepts another after a record is removed", async ({
-  page,
-}) => {
-  await page.goto("/scan");
-  await page.setInputFiles(
-    uploadInput,
-    Array.from({ length: 21 }, (_, index) => ({
-      name: `cover-${index}.jpg`,
-      mimeType: "image/jpeg",
-      buffer: coverJpeg,
-    })),
-  );
-  await expect(page.locator(".capture-session__record")).toHaveCount(20);
-  await expect(page.locator(".form-error")).toContainText("20 pending records");
-  await page
-    .getByRole("button", { name: "Remove record 1", exact: true })
-    .click();
-  await expect(page.locator(".capture-session__record")).toHaveCount(19);
-  await page.setInputFiles(uploadInput, {
-    name: "another.jpg",
-    mimeType: "image/jpeg",
-    buffer: coverJpeg,
-  });
-  await expect(page.locator(".capture-session__record")).toHaveCount(20);
-});
+import {
+  captureOnePhoto,
+  installLiveCameraStub,
+  submissions,
+} from "./camera-stub";
 
 test("resumes submission after refresh without reattaching an uploaded image", async ({
   page,
@@ -70,13 +25,9 @@ test("resumes submission after refresh without reattaching an uploaded image", a
       await route.abort("failed");
     } else await route.continue();
   });
+  await installLiveCameraStub(page, true);
   await page.goto("/scan");
-  await page.setInputFiles(uploadInput, {
-    name: "resume.jpg",
-    mimeType: "image/jpeg",
-    buffer: coverJpeg,
-  });
-  await page.getByRole("button", { name: "Start capture session" }).click();
+  await captureOnePhoto(page);
   await expect(
     page.locator('.capture-session__record[data-status="failed"]'),
   ).toHaveCount(1);
@@ -88,12 +39,17 @@ test("resumes submission after refresh without reattaching an uploaded image", a
     page.getByText("needs a photo reattached", { exact: false }),
   ).toHaveCount(0);
   await page.getByRole("button", { name: "Resume session" }).click();
-  await page.waitForURL(/\/scans\/batch\/[0-9a-f-]{36}/);
+  // The camera stays active after a submission, so the session's own result
+  // appears inline instead of navigating away to the batch page.
+  await expect(page.locator(".batch-scan-card")).toHaveCount(1, {
+    timeout: 30_000,
+  });
   expect(scanCreations).toBe(1);
 });
 
 test("replaces a saved batch that no longer exists", async ({ page }) => {
   const stale = "00000000-0000-4000-8000-00000000dead";
+  await installLiveCameraStub(page, true);
   await page.goto("/scan");
   await page.evaluate((batchId) => {
     localStorage.setItem(
@@ -106,47 +62,57 @@ test("replaces a saved batch that no longer exists", async ({ page }) => {
     );
   }, stale);
   await page.reload();
-  await page.setInputFiles(uploadInput, {
-    name: "cover.jpg",
-    mimeType: "image/jpeg",
-    buffer: coverJpeg,
-  });
-  await page.getByRole("button", { name: "Resume session" }).click();
-  await page.waitForURL(/\/scans\/batch\/[0-9a-f-]{36}/, { timeout: 30_000 });
-  expect(page.url()).not.toContain(stale);
+  await captureOnePhoto(page);
+  const reviewLink = page.getByRole("link", { name: "the full batch review" });
+  await expect(reviewLink).toBeVisible({ timeout: 30_000 });
+  expect(await reviewLink.getAttribute("href")).not.toContain(stale);
 });
 
-test("concurrent full-batch errors share one rollover", async ({ page }) => {
-  let rejected = 0;
-  let batchCreations = 0;
-  page.on("request", (request) => {
-    if (
-      request.method() === "POST" &&
-      new URL(request.url()).pathname === "/api/v1/batches"
-    )
-      batchCreations++;
-  });
-  await page.route("**/api/v1/scans", async (route) => {
-    if (rejected < 2) {
-      rejected++;
-      await route.fulfill({
-        status: 409,
-        contentType: "application/json",
-        body: JSON.stringify({
-          error: { code: "batch_scan_limit", message: "Batch full" },
-        }),
-      });
-    } else await route.continue();
-  });
+test("a stale session's old batch results do not leak into a new session", async ({
+  page,
+}) => {
+  await installLiveCameraStub(page, true);
   await page.goto("/scan");
-  await page.setInputFiles(uploadInput, [
-    { name: "first.jpg", mimeType: "image/jpeg", buffer: coverJpeg },
-    { name: "second.jpg", mimeType: "image/jpeg", buffer: backJpeg },
-  ]);
-  await page.getByRole("button", { name: "Start capture session" }).click();
-  await page.waitForURL(/\/scans\/batch\/[0-9a-f-]{36}/);
-  expect(rejected).toBe(2);
-  expect(batchCreations).toBe(2);
+  await captureOnePhoto(page);
+  await expect.poll(() => submissions(page)).toBe(1);
+  const oldReviewHref = await page
+    .getByRole("link", { name: "the full batch review" })
+    .getAttribute("href");
+  const oldBatchId = oldReviewHref!.split("/").at(-1);
+
+  // Simulate reopening /scan long after that first visit: the persisted
+  // session has no savedAt (or one far in the past), which is exactly what
+  // a build from before savedAt existed, or a genuinely old tab, would have.
+  await page.evaluate((batchId) => {
+    localStorage.setItem(
+      "vinylhound.captureSession.v1",
+      JSON.stringify({
+        batchKey: "old-session",
+        batchIds: [batchId],
+        submittedCount: 1,
+        records: [],
+      }),
+    );
+  }, oldBatchId);
+  await page.reload();
+
+  // Nothing from the old batch should be visible yet: no stale "N records
+  // submitted so far" banner, and no result card, until something is
+  // actually captured in this new visit.
+  await expect(
+    page.getByText("submitted so far", { exact: false }),
+  ).toHaveCount(0);
+  await expect(page.locator(".batch-scan-card")).toHaveCount(0);
+
+  await captureOnePhoto(page);
+  await expect.poll(() => submissions(page)).toBe(1);
+  await expect(page.locator(".batch-scan-card")).toHaveCount(1, {
+    timeout: 30_000,
+  });
+  const newReviewHref = await page
+    .getByRole("link", { name: "the full batch review" })
+    .getAttribute("href");
+  expect(newReviewHref).not.toContain(oldBatchId!);
 });
 
 test("canceling an in-flight record stops submission and cancels its scan", async ({
@@ -169,13 +135,9 @@ test("canceling an in-flight record stops submission and cancels its scan", asyn
       // The request is expected to have been aborted by Cancel.
     }
   });
+  await installLiveCameraStub(page, true);
   await page.goto("/scan");
-  await page.setInputFiles(uploadInput, {
-    name: "cancel.jpg",
-    mimeType: "image/jpeg",
-    buffer: coverJpeg,
-  });
-  await page.getByRole("button", { name: "Start capture session" }).click();
+  await captureOnePhoto(page);
   await expect.poll(() => uploadSeen).toBe(true);
   const canceled = page.waitForResponse(/\/api\/v1\/scans\/[^/]+\/cancel$/);
   await page.getByRole("button", { name: "Cancel record 1" }).click();
@@ -209,23 +171,21 @@ test("retry reuses the scan after a transient upload preparation failure", async
       });
     else await route.continue();
   });
+  await installLiveCameraStub(page, true);
   await page.goto("/scan");
-  await page.setInputFiles(uploadInput, {
-    name: "retry.jpg",
-    mimeType: "image/jpeg",
-    buffer: coverJpeg,
-  });
-  await page.getByRole("button", { name: "Start capture session" }).click();
+  await captureOnePhoto(page);
   await expect(
     page.locator('.capture-session__record[data-status="failed"]'),
   ).toHaveCount(1);
   await page.getByRole("button", { name: "Retry" }).click();
-  await page.waitForURL(/\/scans\/batch\/[0-9a-f-]{36}/);
+  await expect(page.locator(".capture-session__record")).toHaveCount(0, {
+    timeout: 30_000,
+  });
   expect(uploadAttempts).toBe(2);
   expect(scanCreations).toBe(1);
 });
 
-test("uploads selected cover photos as independently trackable records", async ({
+test("captures cover photos as independently trackable records", async ({
   page,
 }) => {
   // HTTP LAN/WSL origins and older browsers lack randomUUID. Exercise the
@@ -235,20 +195,14 @@ test("uploads selected cover photos as independently trackable records", async (
   });
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
+  await installLiveCameraStub(page, true);
   await page.goto("/scan");
-  await page.setInputFiles(uploadInput, [
-    { name: "front.jpg", mimeType: "image/jpeg", buffer: coverJpeg },
-    { name: "back.jpg", mimeType: "image/jpeg", buffer: backJpeg },
-    { name: "spine.jpg", mimeType: "image/jpeg", buffer: spineJpeg },
-  ]);
+  await captureOnePhoto(page);
+  await captureOnePhoto(page);
+  await captureOnePhoto(page);
 
-  await expect(page.getByText("3 records in this session")).toBeVisible();
-  await expect(page.getByText("Record 1")).toBeVisible();
-  await expect(page.locator(".view-card select")).toHaveCount(0);
+  await expect.poll(() => submissions(page)).toBe(3);
 
-  await page.getByRole("button", { name: "Start capture session" }).click();
-
-  await page.waitForURL(/\/scans\/batch\/[0-9a-f-]{36}/, { timeout: 30_000 });
   await expect(page.getByText("Suggested", { exact: true })).toHaveCount(3, {
     timeout: 30_000,
   });
@@ -356,13 +310,9 @@ test("explains unavailable image hashing without crashing the scan page", async 
       scanRequests += 1;
     }
   });
+  await installLiveCameraStub(page, true);
   await page.goto("/scan");
-  await page.setInputFiles(uploadInput, {
-    name: "front.jpg",
-    mimeType: "image/jpeg",
-    buffer: coverJpeg,
-  });
-  await page.getByRole("button", { name: "Start capture session" }).click();
+  await captureOnePhoto(page);
 
   await expect(page.locator("p.form-error")).toContainText(
     "Photo uploads need HTTPS",
@@ -370,9 +320,6 @@ test("explains unavailable image hashing without crashing the scan page", async 
   await expect(page.locator("p.form-error")).toContainText(
     "localhost:3000/scan",
   );
-  await expect(
-    page.getByLabel("Upload photos", { exact: true }),
-  ).toBeAttached();
   expect(scanRequests).toBe(0);
   expect(pageErrors).toEqual([]);
 });
@@ -380,23 +327,20 @@ test("explains unavailable image hashing without crashing the scan page", async 
 test("groups two front-cover photos into an independently trackable batch", async ({
   page,
 }) => {
+  await installLiveCameraStub(page, true);
   await page.goto("/scan");
 
-  await expect(page.getByLabel("Upload photos")).toHaveAttribute(
-    "multiple",
-    "",
-  );
+  await captureOnePhoto(page);
+  await captureOnePhoto(page);
 
-  await page.setInputFiles(uploadInput, [
-    { name: "record-a.jpg", mimeType: "image/jpeg", buffer: coverJpeg },
-    { name: "record-b.jpg", mimeType: "image/jpeg", buffer: backJpeg },
-  ]);
+  await expect.poll(() => submissions(page)).toBe(2);
+  await expect(page.locator(".batch-scan-card")).toHaveCount(2, {
+    timeout: 30_000,
+  });
 
-  await expect(page.getByText("2 records in this session")).toBeVisible();
-  await expect(page.locator(".view-card select")).toHaveCount(0);
-
-  await page.getByRole("button", { name: "Start capture session" }).click();
-
+  // The full batch review (retry/cancel/wishlist) lives on its own page;
+  // the session view only shows the simplified approve/reject result.
+  await page.getByRole("link", { name: "the full batch review" }).click();
   await page.waitForURL(/\/scans\/batch\/[0-9a-f-]{36}/, { timeout: 30_000 });
   await expect(page.getByRole("heading", { name: "2 records" })).toBeVisible();
   await expect(page.getByText("Suggested", { exact: true })).toHaveCount(2, {
@@ -425,22 +369,23 @@ test("groups two front-cover photos into an independently trackable batch", asyn
   ).toBeVisible();
 });
 
-test("identifies a misnamed cover photo and confirms it into the collection", async ({
+test("confirms a scanned cover into the collection and tracks it through dashboard, library, and export", async ({
   page,
 }) => {
+  await installLiveCameraStub(page, true);
   await page.goto("/scan");
+  await captureOnePhoto(page);
 
-  // JPEG bytes under a .webp name: the browser reports image/webp, the client
-  // must sniff the real format (regression for the upload MIME fix).
-  await page.setInputFiles(uploadInput, {
-    name: "cover-art.webp",
-    mimeType: "image/webp",
-    buffer: coverJpeg,
-  });
-  await page.getByRole("button", { name: "Start capture session" }).click();
-
-  await page.waitForURL(/\/scans\/batch\/[0-9a-f-]{36}/, { timeout: 30_000 });
-  const finalBatchId = new URL(page.url()).pathname.split("/").at(-1);
+  // Wait for the record to actually finish submitting (a successful
+  // /submit response), not for the local record count to merely read 0:
+  // that locator can read 0 both before the record is added (a race right
+  // after the click) and after it is removed, and a batch-scan-card can
+  // appear well before its image upload has actually completed.
+  await expect.poll(() => submissions(page)).toBe(1);
+  const reviewHref = await page
+    .getByRole("link", { name: "the full batch review" })
+    .getAttribute("href");
+  const finalBatchId = reviewHref!.split("/").at(-1);
   const finalScanId = await page
     .locator(".batch-scan-card")
     .first()
@@ -516,21 +461,32 @@ test("identifies a misnamed cover photo and confirms it into the collection", as
     360,
   );
   await page.setViewportSize(originalViewport);
-  await page.locator(`a.scan-row[href="/scans/batch/${finalBatchId}"]`).click();
-  await expect(page.getByRole("heading", { name: "1 record" })).toBeVisible();
+  // A scan row opens that scan; once it is saved, that opens the saved album.
+  await page.locator(`a.scan-row[href="/scans/${finalScanId}"]`).click();
+  await expect(page).toHaveURL(/\/library\/[0-9a-f-]{36}$/);
+  await expect(
+    page.getByRole("heading", { name: "Automated Test Pressing" }),
+  ).toBeVisible();
   await page.goto("/scans");
-  await page.locator(`a.scan-row[href="/scans/batch/${finalBatchId}"]`).click();
-  await expect(page.getByRole("heading", { name: "1 record" })).toBeVisible();
+  await page.locator(`a.scan-row[href="/scans/${finalScanId}"]`).click();
+  await expect(page).toHaveURL(/\/library\/[0-9a-f-]{36}$/);
 
-  // A saved record can still be marked wrong, and the mark can be undone.
-  await page.goto(`/scans/${finalScanId}`);
-  await page.getByRole("button", { name: "Wrong album" }).click();
-  await expect(page.getByText("Recorded as the wrong album")).toBeVisible();
+  // A saved record can still be marked wrong from its batch review, and the
+  // mark can be undone. (Reopening a saved scan redirects to its album, so the
+  // batch review is where these controls remain reachable.)
+  const savedCard = page.locator(`[data-scan-id="${finalScanId}"]`);
+  await page.goto(`/scans/batch/${finalBatchId}`);
+  await savedCard.getByRole("button", { name: "Wrong album" }).click();
+  await expect(
+    savedCard.getByRole("button", { name: "Undo wrong mark" }),
+  ).toBeVisible();
   await page.goto("/scans");
   await expect(page.getByText("Marked wrong").first()).toBeVisible();
-  await page.goto(`/scans/${finalScanId}`);
-  await page.getByRole("button", { name: "Undo wrong mark" }).click();
-  await expect(page.getByRole("button", { name: "Wrong album" })).toBeVisible();
+  await page.goto(`/scans/batch/${finalBatchId}`);
+  await savedCard.getByRole("button", { name: "Undo wrong mark" }).click();
+  await expect(
+    savedCard.getByRole("button", { name: "Wrong album" }),
+  ).toBeVisible();
 
   // The list API returns saved and marked state, and parses it.
   expect((await page.request.get("/api/v1/scans")).ok()).toBe(true);
@@ -564,7 +520,7 @@ test("identifies a misnamed cover photo and confirms it into the collection", as
     }>;
   };
   expect(images.find((image) => image.scanId === finalScanId)).toMatchObject({
-    captureMethod: "file_upload",
+    captureMethod: "camera_shutter",
     perceptualHash: expect.stringMatching(/^[0-9a-f]{16}$/),
   });
 });
@@ -583,39 +539,4 @@ test("empty library search can be cleared without changing sort", async ({
   await expect(page.getByRole("combobox", { name: "Sort" })).toHaveValue(
     "artist",
   );
-});
-
-test("rejects a file whose bytes are not an image before uploading", async ({
-  page,
-}) => {
-  await page.goto("/scan");
-  await page.setInputFiles(uploadInput, {
-    name: "cover.webp",
-    mimeType: "image/webp",
-    buffer: Buffer.from("These bytes are plain text, not an image."),
-  });
-  await page.getByRole("button", { name: "Start capture session" }).click();
-
-  await expect(page.locator("p.form-error")).toContainText(
-    "not a JPEG, PNG, WebP, or GIF",
-  );
-  expect(new URL(page.url()).pathname).toBe("/scan");
-});
-
-test("explains HEIC phone photos before uploading", async ({ page }) => {
-  const heic = Buffer.concat([
-    Buffer.from([0x00, 0x00, 0x00, 0x18]),
-    Buffer.from("ftypheic"),
-    Buffer.alloc(8),
-  ]);
-  await page.goto("/scan");
-  await page.setInputFiles(uploadInput, {
-    name: "photo.heic",
-    mimeType: "image/heic",
-    buffer: heic,
-  });
-  await page.getByRole("button", { name: "Start capture session" }).click();
-
-  await expect(page.locator("p.form-error")).toContainText("HEIC");
-  expect(new URL(page.url()).pathname).toBe("/scan");
 });

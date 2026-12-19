@@ -20,6 +20,7 @@ import {
   finalizeAccountDeletion,
   listAccountsPendingDeletion,
   listStalePendingConfirmations,
+  reapStaleActiveScans,
   reconcileScanConfirmation,
   scanDatabaseOptionsFromConfig,
 } from "@vinylhound/database";
@@ -503,6 +504,57 @@ function runReconciliationPoll() {
   });
 }
 
+let nextStaleScanReapPoll: NodeJS.Timeout | undefined;
+let activeStaleScanReapPoll: Promise<void> | undefined;
+
+/**
+ * A scan reaching `queued`/`processing` holds an active-scan quota slot
+ * (`computeQuotaHeadroom`) until it reaches a terminal status, but nothing
+ * else guarantees that: the outbox message can go undispatched, the queue
+ * job can never be delivered, or the worker can die mid-handler without
+ * throwing (no retry, no `failScanAnalysis`). This sweep catches those,
+ * marking each one `failed` -- a retryable, dismissible result the user can
+ * act on -- rather than leaving it silently consuming quota forever. One
+ * candidate's failure is logged and does not stop the sweep from reaping
+ * the rest.
+ */
+async function reapStaleScans() {
+  const olderThan = new Date(
+    Date.now() - config.STALE_SCAN_REAP_TTL_MINUTES * 60 * 1_000,
+  );
+  const reaped = await reapStaleActiveScans(scanDatabase.db, {
+    olderThan,
+    limit: config.STALE_SCAN_REAP_BATCH_SIZE,
+  });
+  if (reaped.length === 0) {
+    return;
+  }
+  console.info("[worker] stale_scans_reaped", { count: reaped.length });
+}
+
+async function staleScanReapPoll() {
+  try {
+    await reapStaleScans();
+  } catch (error) {
+    console.error("[worker] stale scan reap sweep failed", {
+      errorName: error instanceof Error ? error.name : "UnknownError",
+    });
+  } finally {
+    if (!stopping) {
+      nextStaleScanReapPoll = setTimeout(
+        runStaleScanReapPoll,
+        config.STALE_SCAN_REAP_POLL_INTERVAL_MS,
+      );
+    }
+  }
+}
+
+function runStaleScanReapPoll() {
+  activeStaleScanReapPoll = staleScanReapPoll().finally(() => {
+    activeStaleScanReapPoll = undefined;
+  });
+}
+
 let nextAccountDeletionPoll: NodeJS.Timeout | undefined;
 let activeAccountDeletionPoll: Promise<void> | undefined;
 
@@ -600,6 +652,9 @@ async function shutdown(signal: (typeof shutdownSignals)[number]) {
   if (nextReconciliationPoll) {
     clearTimeout(nextReconciliationPoll);
   }
+  if (nextStaleScanReapPoll) {
+    clearTimeout(nextStaleScanReapPoll);
+  }
   if (nextAccountDeletionPoll) {
     clearTimeout(nextAccountDeletionPoll);
   }
@@ -613,6 +668,7 @@ async function shutdown(signal: (typeof shutdownSignals)[number]) {
     activeConfirmedEventPoll,
     activeConfirmationReceiptPoll,
     activeReconciliationPoll,
+    activeStaleScanReapPoll,
     activeAccountDeletionPoll,
   ]);
   await metricsPublisher.close();
@@ -641,6 +697,8 @@ console.info("[worker] started", {
     config.CONFIRMATION_RECONCILIATION_POLL_INTERVAL_MS,
   confirmationReconciliationStaleAfterMs:
     config.CONFIRMATION_RECONCILIATION_STALE_AFTER_MS,
+  staleScanReapTtlMinutes: config.STALE_SCAN_REAP_TTL_MINUTES,
+  staleScanReapPollIntervalMs: config.STALE_SCAN_REAP_POLL_INTERVAL_MS,
   accountDeletionPollIntervalMs: config.ACCOUNT_DELETION_POLL_INTERVAL_MS,
 });
 void recordHeartbeat();
@@ -649,4 +707,5 @@ runConfirmedEventPoll();
 runCleanupPoll();
 runConfirmationReceiptPoll();
 runReconciliationPoll();
+runStaleScanReapPoll();
 runAccountDeletionPoll();

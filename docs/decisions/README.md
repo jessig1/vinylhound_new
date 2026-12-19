@@ -41,3 +41,4 @@ ADRs capture decisions that are expensive to reverse or easy to forget. Use the 
 - [ADR-0033: Audited analysis crops for automatic captures](0033-audited-analysis-crops.md)
 - [ADR-0034: Manual-first camera capture; stop tuning geometric detection](0034-manual-first-capture-and-detector-resequencing.md)
 - [ADR-0035: Scan outcome signals and accuracy views](0035-scan-outcome-signals.md)
+- [ADR-0036: Official album artwork for saved records; the user's photos stay on the record's profile](0036-official-album-artwork.md)

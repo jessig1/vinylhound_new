@@ -422,6 +422,27 @@ describe("QueueWorkerConfigSchema", () => {
     ).toBe(false);
   });
 
+  it("defaults the stale-scan reap sweep to a 30-minute TTL and 15-minute poll", () => {
+    const config = QueueWorkerConfigSchema.parse({
+      ...baseEnv,
+      REDIS_URL: "redis://localhost:6379",
+    });
+
+    expect(config.STALE_SCAN_REAP_TTL_MINUTES).toBe(30);
+    expect(config.STALE_SCAN_REAP_POLL_INTERVAL_MS).toBe(900_000);
+    expect(config.STALE_SCAN_REAP_BATCH_SIZE).toBe(50);
+  });
+
+  it("rejects a stale-scan reap TTL below five minutes", () => {
+    expect(
+      QueueWorkerConfigSchema.safeParse({
+        ...baseEnv,
+        REDIS_URL: "redis://localhost:6379",
+        STALE_SCAN_REAP_TTL_MINUTES: "1",
+      }).success,
+    ).toBe(false);
+  });
+
   it("defaults the account-deletion sweep to a 1-minute poll and 50-row batch (P4.2 Task 6)", () => {
     const config = QueueWorkerConfigSchema.parse({
       ...baseEnv,

@@ -6,15 +6,20 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 import {
+  type BatchScanSummary,
   CompleteImageUploadResponseSchema,
+  ConfirmScanResponseSchema,
   CreateBatchResponseSchema,
   CreateScanResponseSchema,
   detectImageMimeType,
+  type GetBatchResponse,
+  GetBatchResponseSchema,
   GetQuotaHeadroomResponseSchema,
   IMAGE_SNIFF_BYTE_LENGTH,
   type ImageMimeType,
   type CaptureMethod,
   type CropProvenance,
+  type LibraryList,
   MAX_IMAGE_SIZE_BYTES,
   MAX_SCANS_PER_BATCH,
   parseResponse,
@@ -24,6 +29,9 @@ import {
 } from "@vinylhound/contracts";
 
 import { createUuid } from "../../browser/uuid";
+import { CoverArt } from "../cover-art";
+import { setSuggestionWrong } from "../scan-feedback";
+import { scanStatusLabel } from "../scan-status";
 import { Icon } from "../ui";
 import {
   CoverCamera,
@@ -44,6 +52,20 @@ const MAX_LOCAL_BYTES = 32 * 1024 * 1024;
 // A camera capture uploads at once but is not submitted (which queues billable
 // analysis) until this window passes, so Undo can still cancel it (ADR-0034).
 const UNDO_WINDOW_MS = 5_000;
+// A session restored within this window of its last save auto-resumes as
+// "idle" (a refresh or an accidentally-closed tab moments ago): the single
+// "Resume session" banner picks it back up exactly as before. Past this
+// window a record instead comes back as "resuming", requiring an explicit
+// per-record choice, so a cover photo left over from a much earlier,
+// unrelated session never silently joins whatever new photos are added next.
+const RESUME_STALE_AFTER_MS = 30 * 60 * 1_000;
+// Mirrors /scans/batch/[batchId]'s own ACTIVE_STATUSES: a scan in one of
+// these is still being worked on, so the results poll below keeps running.
+const RESULT_ACTIVE_STATUSES = new Set([
+  "awaiting_upload",
+  "queued",
+  "processing",
+]);
 
 type ProcessingStage =
   | "hashing"
@@ -61,7 +83,7 @@ type LastCapture = {
 };
 
 type RecordStatus =
-  "idle" | "needs-recapture" | "queued" | "processing" | "failed";
+  "idle" | "resuming" | "needs-recapture" | "queued" | "processing" | "failed";
 
 type SelectedImage = {
   file: File;
@@ -120,6 +142,12 @@ type PersistedSession = {
   batchIds?: string[];
   submittedCount?: number;
   records: PersistedRecord[];
+  // ms since epoch, written on every persist. Lets rehydration tell "the
+  // user just refreshed/reopened moments after this" (safe to auto-resume
+  // as before) from "this is leftover from a much earlier, unrelated
+  // session" (require explicit per-record confirmation before it can be
+  // queued, so it never silently rides along with today's new photos).
+  savedAt?: number;
 };
 
 type QuotaState =
@@ -188,6 +216,23 @@ export function CaptureSession({
   const [records, setRecords] = useState<SessionRecord[]>([]);
   const [batchId, setBatchId] = useState<string | null>(null);
   const [batchIds, setBatchIds] = useState<string[]>([]);
+  // This session's own completed/in-progress scans, keyed by batch ID, so
+  // results can be shown inline at the bottom of this page instead of
+  // requiring a visit to /scans/batch/[batchId]. Scoped to batchIdsRef (the
+  // batches this page visit created), so it never surfaces an unrelated
+  // historical scan.
+  const [sessionBatches, setSessionBatches] = useState<
+    Record<string, GetBatchResponse>
+  >({});
+  const [resultActionError, setResultActionError] = useState<
+    Record<string, string>
+  >({});
+  const [resultActionPending, setResultActionPending] = useState<
+    Record<string, boolean>
+  >({});
+  const [resultOverrides, setResultOverrides] = useState<
+    Record<string, { confirmedList?: LibraryList; suggestionWrong?: boolean }>
+  >({});
   const [rehydrated, setRehydrated] = useState(false);
   const [sessionRunning, setSessionRunning] = useState(false);
   const [submittedCount, setSubmittedCount] = useState(0);
@@ -199,6 +244,12 @@ export function CaptureSession({
   const [cameraState, setCameraState] = useState<LiveCameraState>("off");
   const [cameraSessionActive, setCameraSessionActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  // True only when the camera is fundamentally unusable on this device/origin
+  // (no getUserMedia support, an insecure context, or a denied/failed
+  // permission request) -- not for a transient pause. The camera is the only
+  // capture method, so this is the single case where a file-upload fallback
+  // is shown; it stays hidden otherwise.
+  const [cameraUnavailable, setCameraUnavailable] = useState(false);
   const [cameraCorners, setCameraCorners] = useState<Corners | null>(null);
   const [cameraFeedback, setCameraFeedback] = useState<CameraFeedback | null>(
     null,
@@ -258,15 +309,86 @@ export function CaptureSession({
     return () => clearInterval(interval);
   }, [quota.status, sessionRunning, refreshQuota]);
 
+  // The camera is the only capture method, so it opens as soon as the page
+  // does rather than waiting for a "Use live camera" click. `startLiveCamera`
+  // already no-ops once a request is in flight or the camera is already
+  // active/paused, so this is safe to call unconditionally on mount.
+  useEffect(() => {
+    void startLiveCamera();
+  }, []);
+
   // A live viewfinder is useful only while the session can accept another
-  // record. Stop the stream as soon as advisory quota/queue pressure appears;
-  // this is intentionally more conservative than the file picker, whose
-  // selected bytes remain a local draft until the user starts the session.
+  // record. Stop the stream as soon as advisory quota/queue pressure appears.
   useEffect(() => {
     if (quota.status === "blocked" && cameraStateRef.current !== "off") {
       pauseLiveCamera("quota");
     }
   }, [quota.status]);
+
+  // Mirrors /scans/batch/[batchId]'s own poll(): while any scan in any batch
+  // this page visit created is still active, keep refreshing every batch so
+  // results appear here as analysis finishes, without requiring a visit to
+  // that separate page.
+  //
+  // A freshly submitted scan does not attach to its batch atomically with
+  // the batch's own creation: a poll can land between "batch exists" and
+  // "its scan row is attached", see an empty, apparently-finished batch, and
+  // (wrongly) decide there is nothing left to wait for. Comparing the total
+  // scan count found so far against submittedCount -- how many records this
+  // session has actually finished submitting -- catches that gap even when
+  // every scan a poll did see has already reached a terminal status.
+  useEffect(() => {
+    if (batchIds.length === 0) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    async function poll() {
+      try {
+        const fetched = await Promise.all(
+          batchIds.map(async (id) => {
+            const response = await fetch(`/api/v1/batches/${id}`, {
+              cache: "no-store",
+            });
+            const body = (await response.json()) as {
+              error?: { message?: string };
+            };
+            if (!response.ok) {
+              throw new Error(
+                body.error?.message ?? "A batch could not be loaded.",
+              );
+            }
+            return parseResponse(GetBatchResponseSchema, body);
+          }),
+        );
+        if (cancelled) return;
+        setSessionBatches((current) => {
+          const next = { ...current };
+          for (const batch of fetched) next[batch.batchId] = batch;
+          return next;
+        });
+        const scanCount = fetched.reduce(
+          (sum, batch) => sum + batch.scans.length,
+          0,
+        );
+        const stillActive =
+          sessionRunning ||
+          scanCount < submittedCountRef.current ||
+          fetched.some((batch) =>
+            batch.scans.some((scan) => RESULT_ACTIVE_STATUSES.has(scan.status)),
+          );
+        if (stillActive) timer = setTimeout(poll, 2_000);
+      } catch {
+        if (cancelled) return;
+        timer = setTimeout(poll, 4_000);
+      }
+    }
+
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [batchIds, sessionRunning, submittedCount]);
 
   useEffect(() => {
     const pauseForBackgrounding = () => {
@@ -317,23 +439,47 @@ export function CaptureSession({
   useEffect(() => {
     const persisted = loadPersistedSession();
     if (!persisted) return;
-    batchKeyRef.current = persisted.batchKey;
     pendingCountRef.current = persisted.records.length;
-    submittedCountRef.current = persisted.submittedCount ?? 0;
-    setSubmittedCount(submittedCountRef.current);
     const restoredBatchIds = persisted.batchIds?.length
       ? persisted.batchIds
       : persisted.batchId
         ? [persisted.batchId]
         : [];
-    batchIdsRef.current = restoredBatchIds;
-    setBatchIds(restoredBatchIds);
-    setBatchId(restoredBatchIds.at(-1) ?? null);
+    // Within RESUME_STALE_AFTER_MS of its last save, this is almost
+    // certainly the same visit continuing (a refresh, a crashed tab reopened
+    // moments later): auto-resume as "idle" and reopen its batch, same as
+    // before. Past that window, treat it as a leftover from a separate,
+    // possibly unrelated session -- a completed record comes back "resuming"
+    // instead, which requires an explicit per-record choice before it can be
+    // queued, AND the old batch is not reopened: `batchKeyRef`/`batchIds`/
+    // `batchId`/`submittedCount` stay at their fresh-session defaults, so a
+    // stale session's old results never populate this visit's live results
+    // list or "N records submitted so far" banner, and a fresh capture never
+    // collides with the old session's batch-creation idempotency key.
+    // Resuming a record later still works -- `resumeRecord` creates a fresh
+    // batch for it on demand.
+    const isRecent =
+      typeof persisted.savedAt === "number" &&
+      Date.now() - persisted.savedAt < RESUME_STALE_AFTER_MS;
+    if (isRecent) {
+      batchKeyRef.current = persisted.batchKey;
+      batchIdsRef.current = restoredBatchIds;
+      setBatchIds(restoredBatchIds);
+      setBatchId(restoredBatchIds.at(-1) ?? null);
+      submittedCountRef.current = persisted.submittedCount ?? 0;
+      setSubmittedCount(submittedCountRef.current);
+    }
     const restored = persisted.records.map((record) => ({
       ...record,
-      batchId: record.batchId ?? restoredBatchIds.at(-1) ?? null,
+      batchId: isRecent
+        ? (record.batchId ?? restoredBatchIds.at(-1) ?? null)
+        : null,
       image: null,
-      status: record.imageCompleted ? "idle" : "needs-recapture",
+      status: record.imageCompleted
+        ? isRecent
+          ? "idle"
+          : "resuming"
+        : "needs-recapture",
       stage: null,
       error: null,
     })) satisfies SessionRecord[];
@@ -347,6 +493,7 @@ export function CaptureSession({
       batchKey: batchKeyRef.current,
       batchIds: batchIdsRef.current,
       submittedCount: submittedCountRef.current,
+      savedAt: Date.now(),
       records: recordsRef.current.map(
         ({
           clientId,
@@ -383,20 +530,20 @@ export function CaptureSession({
     persistCurrentRecords();
   }
 
+  /**
+   * File upload is not a primary capture method -- the camera is -- but it
+   * is the only way to add a photo when the camera is fundamentally
+   * unusable (no getUserMedia support, an insecure context, or a denied
+   * permission). Only rendered while `cameraUnavailable` is true.
+   */
   function addIndependentRecords(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? []);
     event.target.value = "";
     if (!files.length || sessionRunning) return;
     const accepted: File[] = [];
-    let bytes =
-      localFileBytes(recordsRef.current) + encodingReservationRef.current;
+    let bytes = localFileBytes(recordsRef.current);
     for (const file of files) {
-      if (
-        recordsRef.current.length +
-          accepted.length +
-          Number(encodingReservationRef.current > 0) >=
-        MAX_PENDING_RECORDS
-      )
+      if (recordsRef.current.length + accepted.length >= MAX_PENDING_RECORDS)
         break;
       if (bytes + file.size > MAX_LOCAL_BYTES) continue;
       accepted.push(file);
@@ -461,15 +608,17 @@ export function CaptureSession({
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraUnavailable(true);
       setCameraError(
         window.isSecureContext
-          ? "Live camera capture is not supported in this browser. You can still upload photos."
-          : "Live camera capture needs HTTPS. On this computer, open http://localhost:3000/scan; from another device, use an HTTPS address.",
+          ? "Live camera capture is not supported in this browser. You can upload a photo instead."
+          : "Live camera capture needs HTTPS. On this computer, open http://localhost:3000/scan; from another device, use an HTTPS address, or upload a photo instead.",
       );
       return;
     }
     const requestId = ++cameraRequestRef.current;
     setCameraError(null);
+    setCameraUnavailable(false);
     setCameraPauseReason(null);
     // Mount the viewfinder before permission resolves, so the stream can be
     // attached immediately after the user grants access.
@@ -538,7 +687,7 @@ export function CaptureSession({
               setCameraFeedback(null);
               setLiveCameraState("searching");
               setCameraError(
-                "Automatic capture is unavailable. Use the shutter or upload a photo.",
+                "Automatic capture is unavailable. Use the shutter.",
               );
             },
             admitCameraPhoto,
@@ -550,16 +699,15 @@ export function CaptureSession({
           coverCameraRef.current?.stop();
           coverCameraRef.current = null;
           setAutoCapture(false);
-          setCameraError(
-            "Automatic capture is unavailable. Use the shutter or upload a photo.",
-          );
+          setCameraError("Automatic capture is unavailable. Use the shutter.");
         }
       }
     } catch {
       if (requestId !== cameraRequestRef.current) return;
       stopLiveCamera();
+      setCameraUnavailable(true);
       setCameraError(
-        "We couldn't open the camera. Check permission, then try again or upload a photo instead.",
+        "We couldn't open the camera. Check permission and try again, or upload a photo instead.",
       );
     }
   }
@@ -576,7 +724,7 @@ export function CaptureSession({
     ) {
       pauseLiveCamera("capacity");
       setCameraError(
-        "The captured photo exceeded the local size limit. Move the cover farther back or upload a smaller photo.",
+        "The captured photo exceeded the local size limit. Move the cover farther back and try again.",
       );
       return;
     }
@@ -740,9 +888,7 @@ export function CaptureSession({
       });
     } catch {
       if (!stale())
-        setCameraError(
-          "The photo couldn't be captured. Try again or upload a photo.",
-        );
+        setCameraError("The photo couldn't be captured. Try again.");
     } finally {
       if (source) source.width = source.height = 0;
       encodingReservationRef.current = 0;
@@ -853,6 +999,114 @@ export function CaptureSession({
     );
     const targetBatchId = batchIdsRef.current.at(-1);
     if (targetBatchId) enqueueRecords([clientId], targetBatchId);
+  }
+
+  /**
+   * Explicit per-record consent to continue a record restored from a
+   * previous visit (status "resuming"): only after this does it become
+   * eligible for `canStart`/auto-enqueue, so it never rides along silently
+   * with photos from an unrelated new session.
+   */
+  async function resumeRecord(clientId: string) {
+    if (quota.status === "blocked" || sessionRunning) return;
+    mutateRecords((current) =>
+      current.map((record) =>
+        record.clientId === clientId
+          ? { ...record, status: "idle", error: null }
+          : record,
+      ),
+    );
+    try {
+      const targetBatchId =
+        batchIdsRef.current.at(-1) ?? (await createNextBatch());
+      if (recordsRef.current.some((item) => item.clientId === clientId))
+        enqueueRecords([clientId], targetBatchId);
+    } catch (caught) {
+      setGlobalError(
+        caught instanceof Error
+          ? caught.message
+          : "This record could not be resumed. Please try again.",
+      );
+    }
+  }
+
+  /**
+   * Simplified approve/reject for this session's own results (no wishlist
+   * choice, no retry/cancel) -- the full set of actions remains on
+   * /scans/batch/[batchId] for anyone who wants it. Approve reuses the exact
+   * minimal confirm payload that page already sends.
+   */
+  async function approveResult(scan: BatchScanSummary, list: LibraryList) {
+    if (!scan.topCandidate || resultActionPending[scan.scanId]) return;
+    const candidate = scan.topCandidate;
+    setResultActionPending((current) => ({ ...current, [scan.scanId]: true }));
+    setResultActionError((current) => ({ ...current, [scan.scanId]: "" }));
+    try {
+      const response = await fetch(`/api/v1/scans/${scan.scanId}/confirm`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": `confirm-${createUuid()}`,
+        },
+        body: JSON.stringify({
+          selectedCandidateId: candidate.id,
+          artist: candidate.artist,
+          title: candidate.title,
+          releaseYear: candidate.releaseYear,
+          label: candidate.label,
+          catalogNumber: candidate.catalogNumber,
+          barcode: candidate.barcode,
+          list,
+          notes: null,
+        }),
+      });
+      const body = (await response.json()) as { error?: { message?: string } };
+      if (!response.ok) {
+        throw new Error(body.error?.message ?? "The match could not be saved.");
+      }
+      parseResponse(ConfirmScanResponseSchema, body);
+      setResultOverrides((current) => ({
+        ...current,
+        [scan.scanId]: { confirmedList: list },
+      }));
+    } catch (caught) {
+      setResultActionError((current) => ({
+        ...current,
+        [scan.scanId]:
+          caught instanceof Error
+            ? caught.message
+            : "The match could not be saved.",
+      }));
+    } finally {
+      setResultActionPending((current) => ({
+        ...current,
+        [scan.scanId]: false,
+      }));
+    }
+  }
+
+  async function rejectResult(scan: BatchScanSummary) {
+    if (resultActionPending[scan.scanId]) return;
+    setResultActionPending((current) => ({ ...current, [scan.scanId]: true }));
+    setResultActionError((current) => ({ ...current, [scan.scanId]: "" }));
+    try {
+      const suggestionWrong = await setSuggestionWrong(scan.scanId, true);
+      setResultOverrides((current) => ({
+        ...current,
+        [scan.scanId]: { suggestionWrong },
+      }));
+    } catch (caught) {
+      setResultActionError((current) => ({
+        ...current,
+        [scan.scanId]:
+          caught instanceof Error ? caught.message : "That could not be saved.",
+      }));
+    } finally {
+      setResultActionPending((current) => ({
+        ...current,
+        [scan.scanId]: false,
+      }));
+    }
   }
 
   async function discardSession() {
@@ -1260,7 +1514,21 @@ export function CaptureSession({
   const needsRecaptureCount = records.filter(
     (record) => record.status === "needs-recapture",
   ).length;
+  const resumingCount = records.filter(
+    (record) => record.status === "resuming",
+  ).length;
   const canStart = records.some((record) => record.status === "idle");
+
+  // Only the latest batch: a resumed session can carry forward older batch
+  // ids (see the restore effect above), but this live feed is meant to track
+  // "what I'm scanning right now" -- older batches stay reachable through
+  // the full batch review link instead of piling up here indefinitely.
+  const latestBatchId = batchIds.at(-1);
+  const sessionResults = [
+    ...(latestBatchId ? (sessionBatches[latestBatchId]?.scans ?? []) : []),
+  ].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  );
 
   return (
     <main className="content-page scan-page">
@@ -1269,8 +1537,8 @@ export function CaptureSession({
           <p className="section-kicker">Capture session</p>
           <h1>Keep scanning as you browse.</h1>
           <p>
-            Upload one cover photo per record. Every selected photo becomes an
-            independently reviewable record in this session.
+            Capture one cover photo per record with your camera. Every photo
+            becomes an independently reviewable record in this session.
           </p>
         </div>
       </header>
@@ -1281,6 +1549,9 @@ export function CaptureSession({
             We restored {records.length}{" "}
             {records.length === 1 ? "record" : "records"} from your last
             session.
+            {resumingCount > 0
+              ? ` ${resumingCount} ${resumingCount === 1 ? "is" : "are"} ready to resume below — choose Resume or Remove for each before starting a new session.`
+              : ""}
             {needsRecaptureCount > 0
               ? ` ${needsRecaptureCount} ${needsRecaptureCount === 1 ? "needs" : "need"} a photo reattached before it can continue.`
               : ""}
@@ -1300,6 +1571,13 @@ export function CaptureSession({
       {quota.status === "blocked" ? (
         <p className="capture-session__quota-banner" role="status">
           {quota.message}
+          {quota.blockedBy === "active_scan_limit" ? (
+            <>
+              {" "}
+              <Link href="/scans">Review your in-progress scans</Link> — you can
+              cancel any that are stuck.
+            </>
+          ) : null}
         </p>
       ) : null}
 
@@ -1333,29 +1611,18 @@ export function CaptureSession({
       >
         <div className="capture-session__intro">
           <span className="upload-card__icon">
-            <Icon name="upload" size={28} />
+            <Icon name="camera" size={28} />
           </span>
-          <h2>{records.length ? "Add another record" : "Start a session"}</h2>
+          <h2>
+            {records.length ? "Keep scanning" : "Point your camera at a cover"}
+          </h2>
           <p>
-            Select one or more front-cover photos. Each photo is handled as its
-            own record, so you can review results separately.
+            Hold one album cover in view and press the shutter. Each photo is
+            handled as its own record, so you can review results separately.
           </p>
         </div>
 
         <div className="capture-session__actions button-row">
-          <label
-            className={`primary-button${sessionRunning ? " is-disabled" : ""}`}
-          >
-            <Icon name="upload" size={18} /> Upload photos
-            <input
-              accept="image/jpeg,image/png,image/webp,image/gif"
-              aria-label="Upload photos"
-              disabled={sessionRunning}
-              multiple
-              onChange={addIndependentRecords}
-              type="file"
-            />
-          </label>
           {!isLiveCameraActive(cameraState) ? (
             <button
               className="secondary-button"
@@ -1366,17 +1633,9 @@ export function CaptureSession({
               <Icon name="camera" size={18} />
               {cameraState === "paused"
                 ? " Resume live camera"
-                : " Use live camera"}
+                : " Start camera"}
             </button>
-          ) : (
-            <button
-              className="secondary-button"
-              onClick={stopLiveCamera}
-              type="button"
-            >
-              Stop live camera
-            </button>
-          )}
+          ) : null}
           {cameraSessionActive ? (
             <button
               className="secondary-button"
@@ -1496,10 +1755,27 @@ export function CaptureSession({
           </p>
         ) : null}
 
+        {cameraUnavailable ? (
+          <div className="capture-session__actions button-row">
+            <label
+              className={`secondary-button${sessionRunning ? " is-disabled" : ""}`}
+            >
+              <Icon name="upload" size={18} /> Upload a photo instead
+              <input
+                accept="image/jpeg,image/png,image/webp,image/gif"
+                aria-label="Upload a photo instead"
+                disabled={sessionRunning}
+                multiple
+                onChange={addIndependentRecords}
+                type="file"
+              />
+            </label>
+          </div>
+        ) : null}
+
         {cameraState === "paused" && cameraPauseReason ? (
           <p className="capture-session__quota-banner" role="status">
-            {liveCameraPauseMessage(cameraPauseReason)} You can still upload a
-            photo manually.
+            {liveCameraPauseMessage(cameraPauseReason)}
           </p>
         ) : null}
 
@@ -1526,6 +1802,7 @@ export function CaptureSession({
                   key={record.clientId}
                   onAttach={(event) => attachRecapture(record.clientId, event)}
                   onRemove={() => removeRecord(record.clientId)}
+                  onResume={() => void resumeRecord(record.clientId)}
                   onRetry={() => retryRecord(record.clientId)}
                   progress={uploadProgress[record.clientId]}
                   record={record}
@@ -1560,10 +1837,42 @@ export function CaptureSession({
           </p>
         ) : null}
         <small>
-          JPEG, PNG, WebP, or GIF · Up to 10 MB each · {MAX_SCANS_PER_BATCH}{" "}
-          records per batch; sessions continue into a new batch automatically
+          {MAX_SCANS_PER_BATCH} records per batch; sessions continue into a new
+          batch automatically
         </small>
       </section>
+
+      {sessionResults.length ? (
+        <section
+          className="capture-session__results"
+          aria-label="Scanned records"
+        >
+          <div className="multi-view-upload__heading">
+            <h2>Scanned albums</h2>
+            <p>
+              Results appear here as each photo finishes analysis, while you
+              keep scanning. For retry or cancel options, visit{" "}
+              <Link href={`/scans/batch/${batchIds.at(-1)}`}>
+                the full batch review
+              </Link>
+              .
+            </p>
+          </div>
+          <div className="batch-scan-grid">
+            {sessionResults.map((scan) => (
+              <SessionResultCard
+                error={resultActionError[scan.scanId]}
+                key={scan.scanId}
+                onApprove={(list) => void approveResult(scan, list)}
+                onReject={() => void rejectResult(scan)}
+                overrides={resultOverrides[scan.scanId]}
+                pending={resultActionPending[scan.scanId] ?? false}
+                scan={scan}
+              />
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       <aside className="scan-tip">
         <Icon name="info" size={20} />
@@ -1579,11 +1888,155 @@ export function CaptureSession({
   );
 }
 
+const SESSION_RESULT_TONES = [
+  "blue",
+  "cream",
+  "sun",
+  "crosswalk",
+  "classroom",
+  "chrome",
+  "ocean",
+  "green",
+  "snow",
+  "red",
+  "rainbow",
+  "water",
+] as const;
+
+function toneForScan(id: string) {
+  let value = 0;
+  for (const character of id) value = (value + character.charCodeAt(0)) % 997;
+  return SESSION_RESULT_TONES[value % SESSION_RESULT_TONES.length]!;
+}
+
+/**
+ * A simplified read of a batch result: add to collection or wishlist, or
+ * Reject (mark wrong album). No retry/cancel -- those stay on
+ * /scans/batch/[batchId] for anyone who wants the full set of actions on a
+ * given scan.
+ */
+function SessionResultCard({
+  scan,
+  overrides,
+  pending,
+  error,
+  onApprove,
+  onReject,
+}: {
+  scan: BatchScanSummary;
+  overrides?: { confirmedList?: LibraryList; suggestionWrong?: boolean };
+  pending: boolean;
+  error?: string;
+  onApprove: (list: LibraryList) => void;
+  onReject: () => void;
+}) {
+  const confirmedList = overrides?.confirmedList ?? scan.confirmedList;
+  const suggestionWrong = overrides?.suggestionWrong ?? scan.suggestionWrong;
+  const title = scan.topCandidate?.title ?? "Untitled scan";
+  const canDecide =
+    !confirmedList &&
+    !suggestionWrong &&
+    !!scan.topCandidate &&
+    (scan.status === "identified" || scan.status === "needs_review");
+
+  return (
+    <article className="batch-scan-card" data-scan-id={scan.scanId}>
+      <CoverArt
+        image={
+          scan.thumbnailImageId
+            ? { scanId: scan.scanId, imageId: scan.thumbnailImageId }
+            : null
+        }
+        title={title}
+        tone={toneForScan(scan.scanId)}
+      />
+      <div className="batch-scan-card__body">
+        <div className="batch-scan-card__heading">
+          <span
+            className={`status ${
+              suggestionWrong || scan.status === "failed"
+                ? "status--error"
+                : scan.status === "identified"
+                  ? "status--success"
+                  : "status--review"
+            }`}
+          >
+            {scanStatusLabel(scan.status, {
+              confirmed: !!confirmedList,
+              suggestionWrong,
+            })}
+          </span>
+          {scan.topCandidate ? (
+            <div className="batch-scan-card__identity">
+              <h2>{title}</h2>
+              <small>{scan.topCandidate.artist}</small>
+            </div>
+          ) : (
+            <p className="batch-scan-card__waiting">Finding album details…</p>
+          )}
+        </div>
+        {confirmedList ? (
+          <p className="batch-scan-card__confirmed" role="status">
+            <Icon name="check" size={16} /> Added to your {confirmedList}
+          </p>
+        ) : null}
+        {suggestionWrong && !confirmedList ? (
+          <p className="batch-scan-card__confirmed" role="status">
+            <Icon name="info" size={16} /> Marked wrong
+          </p>
+        ) : null}
+        {error ? (
+          <p className="form-error" role="alert">
+            {error}
+          </p>
+        ) : null}
+        {canDecide ? (
+          <div className="batch-scan-card__actions">
+            <button
+              className="primary-button"
+              disabled={pending}
+              onClick={() => onApprove("collection")}
+              type="button"
+            >
+              <Icon name="collection" size={16} />
+              {pending ? "Saving…" : "Add to collection"}
+            </button>
+            <button
+              className="secondary-button"
+              disabled={pending}
+              onClick={() => onApprove("wishlist")}
+              type="button"
+            >
+              <Icon name="heart" size={16} /> Add to wishlist
+            </button>
+            <button
+              className="text-button batch-scan-card__mismatch"
+              disabled={pending}
+              onClick={onReject}
+              type="button"
+            >
+              {pending ? "Saving…" : "Reject"}
+            </button>
+          </div>
+        ) : null}
+        {confirmedList ? (
+          <div className="batch-scan-card__actions">
+            <Link className="text-button" href={`/scans/${scan.scanId}`}>
+              View details
+            </Link>
+          </div>
+        ) : null}
+      </div>
+    </article>
+  );
+}
+
 function RecordCard({
   record,
   recordIndex,
   progress,
   onRemove,
+  onResume,
   onRetry,
   retryDisabled,
   onAttach,
@@ -1592,12 +2045,15 @@ function RecordCard({
   recordIndex: number;
   progress: number | undefined;
   onRemove: () => void;
+  onResume: () => void;
   onRetry: () => void;
   retryDisabled: boolean;
   onAttach: (event: ChangeEvent<HTMLInputElement>) => void;
 }) {
   const removable =
-    record.status === "idle" || record.status === "needs-recapture";
+    record.status === "idle" ||
+    record.status === "resuming" ||
+    record.status === "needs-recapture";
 
   return (
     <article className="capture-session__record" data-status={record.status}>
@@ -1608,7 +2064,25 @@ function RecordCard({
         </span>
       </header>
 
-      {record.status === "needs-recapture" ? (
+      {record.status === "resuming" ? (
+        <div className="capture-session__recapture">
+          <p>
+            This photo finished uploading in a previous visit but was never
+            started. Resume it to include it in your next session, or remove it
+            if it&apos;s no longer wanted.
+          </p>
+          <div className="button-row">
+            <button
+              className="primary-button"
+              disabled={retryDisabled}
+              onClick={onResume}
+              type="button"
+            >
+              Resume
+            </button>
+          </div>
+        </div>
+      ) : record.status === "needs-recapture" ? (
         <div className="capture-session__recapture">
           <p>
             This device lost the photo for &ldquo;{record.fileName}&rdquo;.
@@ -1760,7 +2234,7 @@ function liveCameraPauseMessage(reason: CameraPauseReason) {
     case "access_lost":
       return "Live camera access ended.";
     case "capacity":
-      return "Live capture paused to keep this device responsive. Upload or remove waiting photos, then resume.";
+      return "Live capture paused to keep this device responsive. Remove waiting photos, then resume.";
   }
 }
 
@@ -1795,6 +2269,8 @@ function recordStatusLabel(record: SessionRecord) {
   switch (record.status) {
     case "idle":
       return "Ready";
+    case "resuming":
+      return "Restored · needs confirmation";
     case "needs-recapture":
       return "Needs recapture";
     case "queued":
@@ -1808,7 +2284,8 @@ function recordStatusLabel(record: SessionRecord) {
 
 function recordStatusTone(status: RecordStatus) {
   if (status === "failed") return "status--error";
-  if (status === "needs-recapture") return "status--review";
+  if (status === "resuming" || status === "needs-recapture")
+    return "status--review";
   if (status === "idle") return "status--success";
   return "status--review";
 }
@@ -2002,6 +2479,7 @@ function isPersistedSession(value: unknown): value is PersistedSession {
     (session.submittedCount === undefined ||
       (Number.isSafeInteger(session.submittedCount) &&
         session.submittedCount >= 0)) &&
+    (session.savedAt === undefined || Number.isFinite(session.savedAt)) &&
     Array.isArray(session.records) &&
     session.records.every(isPersistedRecord)
   );

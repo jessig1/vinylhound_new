@@ -21,11 +21,22 @@ export type ScanActivitySummary = Awaited<
   ReturnType<typeof listScansForUser>
 >["summaries"][number];
 
-const DISMISSIBLE_STATUSES = new Set([
+const CONFIRMABLE_STATUSES = new Set([
   "identified",
   "needs_review",
   "unresolved",
   "failed",
+]);
+// A scan can also sit in queued/processing far longer than expected (the
+// outbox message never dispatched, the worker died mid-job, a dead-lettered
+// job with no consumer) -- the background reap sweep eventually marks these
+// failed, but until then the user has no way to free that active-scan quota
+// slot without this. cancelScan already supports these two statuses; only
+// this dashboard list was keeping the button terminal-only.
+const ACTIVE_STATUSES = new Set(["queued", "processing"]);
+const DISMISSIBLE_STATUSES = new Set([
+  ...CONFIRMABLE_STATUSES,
+  ...ACTIVE_STATUSES,
 ]);
 
 export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
@@ -34,11 +45,14 @@ export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
   const [error, setError] = useState<string | null>(null);
   const title = scan.topCandidate?.title ?? "Untitled scan";
   const markedWrong = Boolean(scan.suggestionWrong);
-  const reviewHref = `/scans/${scan.scanId}`;
-  const href =
-    scan.batchId && !markedWrong ? `/scans/batch/${scan.batchId}` : reviewHref;
-  const canAct = !scan.confirmedList && DISMISSIBLE_STATUSES.has(scan.status);
-  const candidateToConfirm = canAct && !markedWrong ? scan.topCandidate : null;
+  const href = `/scans/${scan.scanId}`;
+  const canDismiss =
+    !scan.confirmedList && DISMISSIBLE_STATUSES.has(scan.status);
+  const canConfirm =
+    !scan.confirmedList && CONFIRMABLE_STATUSES.has(scan.status);
+  const isActive = ACTIVE_STATUSES.has(scan.status);
+  const candidateToConfirm =
+    canConfirm && !markedWrong ? scan.topCandidate : null;
 
   async function addToList(list: LibraryList) {
     if (!candidateToConfirm || pending) return;
@@ -97,7 +111,10 @@ export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
       };
       if (!response.ok) {
         throw new Error(
-          body.error?.message ?? "The scan could not be dismissed.",
+          body.error?.message ??
+            (isActive
+              ? "The scan could not be canceled."
+              : "The scan could not be dismissed."),
         );
       }
       parseResponse(CancelScanResponseSchema, body);
@@ -106,7 +123,9 @@ export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
       setError(
         caught instanceof Error
           ? caught.message
-          : "The scan could not be dismissed.",
+          : isActive
+            ? "The scan could not be canceled."
+            : "The scan could not be dismissed.",
       );
     } finally {
       setPending(false);
@@ -154,10 +173,14 @@ export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
           <Icon name="check" size={14} /> Added to your {scan.confirmedList}
         </p>
       ) : null}
-      {markedWrong || canAct ? (
+      {markedWrong || canDismiss || scan.confirmedList ? (
         <div className="scan-activity-item__actions">
-          {markedWrong ? (
-            <Link className="text-button" href={reviewHref}>
+          {scan.confirmedList ? (
+            <Link className="text-button" href={href}>
+              View details <Icon name="arrowRight" size={14} />
+            </Link>
+          ) : markedWrong ? (
+            <Link className="text-button" href={href}>
               Review result <Icon name="arrowRight" size={14} />
             </Link>
           ) : null}
@@ -182,14 +205,20 @@ export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
               </button>
             </>
           ) : null}
-          {canAct ? (
+          {canDismiss ? (
             <button
               className="text-button text-button--danger"
               disabled={pending}
               onClick={dismiss}
               type="button"
             >
-              {pending ? "Dismissing…" : "Dismiss"}
+              {pending
+                ? isActive
+                  ? "Canceling…"
+                  : "Dismissing…"
+                : isActive
+                  ? "Cancel"
+                  : "Dismiss"}
             </button>
           ) : null}
         </div>

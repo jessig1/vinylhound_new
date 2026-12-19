@@ -12,6 +12,7 @@ import {
 } from "@vinylhound/contracts";
 
 import { LibraryAlbumCard } from "./library-album-card";
+import { useOfficialMatchResolver } from "./official-match-resolver";
 
 /**
  * The grid of saved records on the collection, wishlist and favorites
@@ -43,6 +44,17 @@ export function LibraryGrid({
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const [announcement, setAnnouncement] = useState("");
+
+  // Records nobody has looked up yet get their official cover now; each one
+  // is swapped in place, so the grid keeps its scroll position and any pages
+  // already loaded.
+  useOfficialMatchResolver(items, (updated) =>
+    setItems((current) =>
+      current.map(
+        (item) => updated.find((candidate) => candidate.id === item.id) ?? item,
+      ),
+    ),
+  );
 
   async function showMore() {
     if (!cursor || loading) return;

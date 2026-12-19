@@ -8,7 +8,7 @@ import type {
 import type { CoreDatabase } from "./database.ts";
 import { resolveReviewedRelease, serializeCopy } from "./release-resolution.ts";
 import { DatabaseCommandError } from "./scan-repository.ts";
-import { libraryCopies, libraryItems } from "./schema.ts";
+import { libraryCopies, libraryItems, type ReviewedRelease } from "./schema.ts";
 
 /**
  * Saves a release into a user's library without a scan, for the `/discover`
@@ -60,6 +60,28 @@ export async function placeLibraryRelease(
     });
 
     const now = new Date();
+    // ADR-0019's thinner record (no pressing fields MusicBrainz would carry)
+    // is still worth snapshotting: `LibraryItemResult.release.catalogReference`
+    // is read exclusively from this column (`attachCopiesAndSerialize`,
+    // `library-repository.ts`), so without it a Spotify-sourced save could
+    // never be told apart from a hand-entered one on the item's own page.
+    const confirmedRelease: ReviewedRelease = {
+      artist: placement.artist,
+      title: placement.title,
+      releaseYear: placement.releaseYear,
+      label: placement.label,
+      catalogNumber: placement.catalogNumber,
+      barcode: placement.barcode,
+      releaseDate: placement.releaseDate,
+      country: placement.country,
+      format: placement.format,
+      packaging: placement.packaging,
+      releaseStatus: placement.releaseStatus,
+      catalogReference: placement.catalogReference,
+      list: placement.list,
+      notes: placement.notes,
+      copy: placement.copy,
+    };
     const [libraryItem] = await transaction
       .insert(libraryItems)
       .values({
@@ -67,6 +89,7 @@ export async function placeLibraryRelease(
         releaseId: release.id,
         list: placement.list,
         notes: placement.notes,
+        confirmedRelease,
         updatedAt: now,
       })
       .onConflictDoUpdate({
@@ -82,6 +105,7 @@ export async function placeLibraryRelease(
             else 'wishlist'::library_list
           end`,
           notes: placement.notes,
+          confirmedRelease,
           updatedAt: now,
         },
       })

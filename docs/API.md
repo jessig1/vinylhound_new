@@ -245,6 +245,9 @@ returns `not_found`.
 | POST   | `/library/{itemId}/copies`                                    | Record another owned copy       |
 | PATCH  | `/library/{itemId}/copies/{copyId}`                           | Edit one copy's details         |
 | DELETE | `/library/{itemId}/copies/{copyId}`                           | Remove one copy                 |
+| POST   | `/library/official-matches`                                   | Look up official covers         |
+| POST   | `/library/{itemId}/official-match`                            | Look for one record's cover     |
+| DELETE | `/library/{itemId}/official-match`                            | Clear a record's official match |
 
 A release now enters the library through two doors. `POST
 /scans/{scanId}/confirm` remains the atomic scan-confirmation command.
@@ -380,6 +383,29 @@ recently favorited first under `sort=recent`, with the same `q`/`sort`/
 `cursor`/`limit` handling as `GET /library` and no `list` parameter.
 Removing a record removes its favorite with it; nothing can be favorited
 that is not saved.
+
+**Official artwork** (ADR-0036). Every item also carries `officialMatch`
+(`{ provider: "spotify", albumId, coverUrl, sourceUrl, matchedAt }` or `null`)
+and `officialMatchCheckedAt` (`null` until a lookup has run, or the user
+cleared the match). Clients show `officialMatch.coverUrl` when present and fall
+back to `coverImage`. Both fields are optional on the wire so responses from
+before they existed still parse.
+
+`POST /library/official-matches` takes `{ itemIds }` (1-12 records) and looks
+up the official album for the ones the caller owns that are still unchecked,
+a few at a time. The response is `{ items, discoveryAvailable }`: the records
+it looked at, as they now read. A deployment with no discovery provider
+answers `200` with `discoveryAvailable: false` and checks nothing. A provider
+failure leaves the record unchecked and ends the request early; it is not an
+error to the caller. Repeating the request is harmless.
+
+`POST /library/{itemId}/official-match` runs the lookup now, regardless of what
+was decided before, and returns the item (`503` without discovery, `502
+official_match_unavailable` when the provider fails). `DELETE` on the same path
+clears the match and marks the record checked so it is not matched again.
+Neither the lookup nor a clear changes `updatedAt`, so the `recent` order is
+unaffected. No request body carries a cover URL: the server writes it from the
+provider's own response.
 
 ## Playlist endpoints
 

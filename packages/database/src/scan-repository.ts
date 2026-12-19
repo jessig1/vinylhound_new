@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { and, asc, count, desc, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 
 import {
   ANALYZE_SCAN_JOB,
@@ -17,11 +17,12 @@ import {
 } from "@vinylhound/contracts";
 import { estimateTokenUsageCostUsd } from "@vinylhound/domain";
 
-import type { ScanDatabase } from "./database.ts";
+import type { CoreDatabase, ScanDatabase } from "./database.ts";
 import {
   accountDeletions,
   batches,
   imageAssets,
+  libraryItems,
   outboxMessages,
   scanAttempts,
   scanConfirmations,
@@ -827,6 +828,7 @@ const DISMISSIBLE_RESULT_STATUSES = new Set([
 
 export async function cancelScan(
   db: ScanDatabase,
+  coreDb: CoreDatabase,
   input: { userId: string; scanId: string },
 ) {
   return db.transaction(async (transaction) => {
@@ -857,7 +859,19 @@ export async function cancelScan(
       const confirmation = await transaction.query.scanConfirmations.findFirst({
         where: eq(scanConfirmations.scanId, scan.id),
       });
-      if (confirmation) {
+      // ADR-0018: a confirmation whose library item was since deleted reads
+      // as unconfirmed, same as `listScanSummariesForUser`/
+      // `getScanConfirmationForUser` -- only a still-pending confirmation (it
+      // may yet write a library item) or one still backed by a live item
+      // blocks dismissal.
+      const blocksDismissal =
+        confirmation &&
+        (confirmation.status === "pending" ||
+          (confirmation.libraryItemId !== null &&
+            (await coreDb.query.libraryItems.findFirst({
+              where: eq(libraryItems.id, confirmation.libraryItemId),
+            })) !== undefined));
+      if (blocksDismissal) {
         throw new DatabaseCommandError(
           "invalid_state",
           "A confirmed scan cannot be dismissed.",
@@ -1007,6 +1021,86 @@ export async function cleanupAbandonedScans(
           );
         }),
       });
+    }
+    return results;
+  });
+}
+
+export interface StaleActiveScanReapResult {
+  scanId: string;
+  userId: string;
+}
+
+/**
+ * A scan that reached `queued`/`processing` holds an active-scan quota slot
+ * (`computeQuotaHeadroom`) until it reaches a terminal status, but nothing
+ * else guarantees that happens: the outbox message can go undispatched, the
+ * queue job can never be delivered, or the worker can die mid-handler
+ * without throwing (no retry, no `failScanAnalysis`). Unlike
+ * `cleanupAbandonedScans` (which only ever sees `awaiting_upload` rows),
+ * these scans already have a job in flight somewhere, so there is no safe
+ * "nothing happened yet" signal to check -- staleness here is purely
+ * `updatedAt` age. Marking a reaped scan `failed` (not `canceled`) matters:
+ * `failed` is in `RETRYABLE_SCAN_STATUSES`, so the user can retry it from
+ * the batch view instead of it looking like something they chose to cancel.
+ */
+export async function reapStaleActiveScans(
+  db: ScanDatabase,
+  input: { olderThan: Date; limit: number },
+): Promise<StaleActiveScanReapResult[]> {
+  const candidates = await db
+    .select({ scanId: scans.id })
+    .from(scans)
+    .where(
+      and(
+        inArray(scans.status, ["queued", "processing"]),
+        lt(scans.updatedAt, input.olderThan),
+      ),
+    )
+    .orderBy(asc(scans.updatedAt))
+    .limit(input.limit);
+
+  if (candidates.length === 0) {
+    return [];
+  }
+  const candidateIds = candidates.map((candidate) => candidate.scanId);
+
+  return db.transaction(async (transaction) => {
+    const locked = await transaction
+      .select({ id: scans.id, userId: scans.userId, status: scans.status })
+      .from(scans)
+      .where(inArray(scans.id, candidateIds))
+      .for("update", { skipLocked: true });
+
+    const completedAt = new Date();
+    const results: StaleActiveScanReapResult[] = [];
+    for (const scan of locked) {
+      if (scan.status !== "queued" && scan.status !== "processing") continue;
+
+      await transaction
+        .update(scans)
+        .set({ status: "failed", updatedAt: completedAt, completedAt })
+        .where(eq(scans.id, scan.id));
+
+      // Best-effort: close out any attempt row still `processing` so cost
+      // accounting and the batch view's attempt history don't show an
+      // attempt running forever after its scan already reached `failed`.
+      await transaction
+        .update(scanAttempts)
+        .set({
+          status: "failed",
+          errorCategory: "timeout",
+          errorMessage: "The scan stopped making progress and timed out.",
+          completedAt,
+        })
+        .where(
+          and(
+            eq(scanAttempts.scanId, scan.id),
+            eq(scanAttempts.status, "processing"),
+          ),
+        );
+
+      results.push({ scanId: scan.id, userId: scan.userId });
     }
     return results;
   });
