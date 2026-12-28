@@ -31,6 +31,7 @@ import {
 import {
   imageAssets,
   libraryItems,
+  releases,
   scanAttempts,
   scanCandidates,
   scanConfirmations,
