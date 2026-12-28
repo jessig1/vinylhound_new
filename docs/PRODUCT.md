@@ -46,6 +46,10 @@ As a collector, I can select multiple images, group them into album scans, and s
 
 As a collector, I can correct artist/title details before adding the release to collection or wishlist. Repeating the same confirmation request does not create duplicates.
 
+On the dashboard, the row and **View details** link under **Latest scans**
+open the saved record directly. A scan without a saved record opens its scan
+result page so the collector can check its status or review the match.
+
 ## Product success signals
 
 - Confirmation rate without edits for the representative eval set.
