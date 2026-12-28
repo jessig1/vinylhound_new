@@ -2,19 +2,26 @@
 
 Updated 2026-12-28. Follow [AGENTS.md](../AGENTS.md#multi-agent-handoff).
 
-## Active task
+## Dashboard navigation handoff
 
-- [#67](https://github.com/jessig1/vinylhound_new/issues/67) (`p-0.0.67`),
-  branch `fix/dashboard-confirmed-scan-link`. Dashboard Latest scans links
-  open the saved library record directly when it exists. The scan row and
-  View details use the same destination. Unconfirmed scans still open review.
-- Scan summaries resolve the saved record ID in the existing core query.
-  The scans and batches HTTP responses keep their current shapes. The browser
-  regression checks the rendered links and navigation with a confirmed scan.
-- Use [#67](https://github.com/jessig1/vinylhound_new/issues/67) and its linked
-  pull request for exact commit and workflow results. The task branch was
-  prepared in the isolated `vinylhound-dashboard-redirect` worktree because
-  the shared checkout already contained local edits.
+- Task `p-0.0.67` is implemented on `fix/dashboard-confirmed-scan-link`.
+  The PR was open when this handoff was written. Recheck the PR head and its
+  three workflows before maintainer review. The fix is ready for review once
+  those checks pass. [Issue #67](https://github.com/jessig1/vinylhound_new/issues/67)
+  · [PR #68](https://github.com/jessig1/vinylhound_new/pull/68)
+- Latest scans opens the saved library record directly from the row and
+  **View details**. A scan without a saved record opens its scan result.
+  See [product behavior](PRODUCT.md#confirm-and-organize),
+  [the dashboard row](../apps/web/src/app/dashboard/scan-activity-row.tsx),
+  and [the scan-flow browser regression](../apps/web/e2e/scan-flow.e2e.ts).
+- Implementation commit `e70c44a` passed the Chromium scan flow, 644 unit
+  tests, 101 database integration tests, and the production build. CI,
+  Security, and Platform passed for that commit. See the
+  [verification record](https://github.com/jessig1/vinylhound_new/pull/68#issuecomment-8167710385)
+  and use the PR's checks for the latest head.
+- Continue from this branch. On the original Windows machine, its checkout
+  is the sibling `vinylhound-dashboard-redirect` worktree. The main checkout
+  contained local edits when this task started.
 
 ## Project state and next steps
 
