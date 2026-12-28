@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
+import type { GetScanResponse } from "@vinylhound/contracts";
+
 import {
   captureOnePhoto,
   installLiveCameraStub,
@@ -426,6 +428,10 @@ test("confirms a scanned cover into the collection and tracks it through dashboa
   await page.goto("/dashboard");
   const rejectedRow = page.locator(`[data-scan-id="${finalScanId}"]`);
   await expect(rejectedRow.getByText("Marked wrong")).toBeVisible();
+  await expect(rejectedRow.locator("a.scan-row")).toHaveAttribute(
+    "href",
+    `/scans/${finalScanId}`,
+  );
   await expect(rejectedRow.getByRole("button", { name: /Add to/ })).toHaveCount(
     0,
   );
@@ -442,6 +448,12 @@ test("confirms a scanned cover into the collection and tracks it through dashboa
     page.getByRole("heading", { name: "Automated Test Pressing" }),
   ).toBeVisible();
   await expect(page.getByText("Added to your collection")).toBeVisible();
+  const scanResponse = await page.request.get(`/api/v1/scans/${finalScanId}`);
+  expect(scanResponse.ok()).toBe(true);
+  const savedScan: GetScanResponse = await scanResponse.json();
+  const libraryItemId = savedScan.confirmation?.libraryItem?.id;
+  expect(libraryItemId).toBeTruthy();
+  const libraryHref = `/library/${libraryItemId}`;
 
   await page.getByRole("link", { name: "View collection" }).click();
   await page.waitForURL(/\/collection/);
@@ -461,9 +473,14 @@ test("confirms a scanned cover into the collection and tracks it through dashboa
     360,
   );
   await page.setViewportSize(originalViewport);
-  // A scan row opens that scan; once it is saved, that opens the saved album.
-  await page.locator(`a.scan-row[href="/scans/${finalScanId}"]`).click();
-  await expect(page).toHaveURL(/\/library\/[0-9a-f-]{36}$/);
+  const confirmedRow = page.locator(`[data-scan-id="${finalScanId}"]`);
+  const albumLink = confirmedRow.locator("a.scan-row");
+  await expect(albumLink).toHaveAttribute("href", libraryHref);
+  await expect(
+    confirmedRow.getByRole("link", { name: "View details" }),
+  ).toHaveAttribute("href", libraryHref);
+  await albumLink.click();
+  await expect(page).toHaveURL(libraryHref);
   await expect(
     page.getByRole("heading", { name: "Automated Test Pressing" }),
   ).toBeVisible();

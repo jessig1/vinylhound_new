@@ -514,7 +514,10 @@ export async function listScanSummariesForUser(
   // P4.2 Task 7 (ADR-0030): was one innerJoin of scan.scan_confirmations
   // against core.library_items; scan and core are separate connections now,
   // so this composes the same result from two queries instead.
-  const confirmedListByScanId = new Map<string, LibraryList>();
+  const confirmedItemByScanId = new Map<
+    string,
+    { id: string; list: LibraryList }
+  >();
   if (input.scanIds.length) {
     const confirmedRows = await db
       .select({
@@ -531,26 +534,31 @@ export async function listScanSummariesForUser(
     const libraryItemIds = confirmedRows
       .map((row) => row.libraryItemId)
       .filter((id): id is string => id !== null);
-    const listByLibraryItemId = new Map<string, LibraryList>();
+    const itemsById = new Map<string, { id: string; list: LibraryList }>();
     if (libraryItemIds.length) {
       const items = await coreDb
         .select({ id: libraryItems.id, list: libraryItems.list })
         .from(libraryItems)
-        .where(inArray(libraryItems.id, libraryItemIds));
+        .where(
+          and(
+            eq(libraryItems.userId, input.userId),
+            inArray(libraryItems.id, libraryItemIds),
+          ),
+        );
       for (const item of items) {
-        listByLibraryItemId.set(item.id, item.list);
+        itemsById.set(item.id, item);
       }
     }
     for (const row of confirmedRows) {
-      const list = row.libraryItemId
-        ? listByLibraryItemId.get(row.libraryItemId)
+      const item = row.libraryItemId
+        ? itemsById.get(row.libraryItemId)
         : undefined;
       // A dangling libraryItemId (the saved record was removed, ADR-0018,
       // and the best-effort null-back hasn't landed yet) reads as
       // unconfirmed here, same as `getScanConfirmationForUser`'s own
       // liveness check.
-      if (list) {
-        confirmedListByScanId.set(row.scanId, list);
+      if (item) {
+        confirmedItemByScanId.set(row.scanId, item);
       }
     }
   }
@@ -570,6 +578,7 @@ export async function listScanSummariesForUser(
         ),
         orderBy: [asc(imageAssets.createdAt), asc(imageAssets.id)],
       });
+      const confirmedItem = confirmedItemByScanId.get(scan.id);
       return {
         scanId: scan.id,
         batchId: scan.batchId,
@@ -578,7 +587,8 @@ export async function listScanSummariesForUser(
         completedAt: scan.completedAt?.toISOString() ?? null,
         thumbnailImageId: thumbnail?.id ?? null,
         topCandidate: await getTopCandidateForScan(db, scan.id),
-        confirmedList: confirmedListByScanId.get(scan.id) ?? null,
+        confirmedList: confirmedItem?.list ?? null,
+        confirmedLibraryItemId: confirmedItem?.id ?? null,
         suggestionWrong: scan.markedWrongAt !== null,
       };
     }),

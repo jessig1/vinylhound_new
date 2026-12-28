@@ -45,7 +45,9 @@ export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
   const [error, setError] = useState<string | null>(null);
   const title = scan.topCandidate?.title ?? "Untitled scan";
   const markedWrong = Boolean(scan.suggestionWrong);
-  const href = `/scans/${scan.scanId}`;
+  const href = scan.confirmedLibraryItemId
+    ? `/library/${scan.confirmedLibraryItemId}`
+    : `/scans/${scan.scanId}`;
   const canDismiss =
     !scan.confirmedList && DISMISSIBLE_STATUSES.has(scan.status);
   const canConfirm =
