@@ -47,7 +47,17 @@ export const GET = withRoute("scans.list", async (request, { requestId }) => {
 
   const response = jsonResponse(
     ListScansResponseSchema.parse({
-      scans: summaries,
+      scans: summaries.map((scan) => ({
+        scanId: scan.scanId,
+        batchId: scan.batchId,
+        status: scan.status,
+        createdAt: scan.createdAt,
+        completedAt: scan.completedAt,
+        thumbnailImageId: scan.thumbnailImageId,
+        topCandidate: scan.topCandidate,
+        confirmedList: scan.confirmedList,
+        suggestionWrong: scan.suggestionWrong,
+      })),
       nextCursor: nextCursor ? nextCursor.toISOString() : null,
     }),
     200,
