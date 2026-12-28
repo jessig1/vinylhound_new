@@ -612,6 +612,18 @@ export const albums = pgTable(
     title: varchar("title", { length: 255 }).notNull(),
     normalizedArtist: varchar("normalized_artist", { length: 255 }).notNull(),
     normalizedTitle: varchar("normalized_title", { length: 255 }).notNull(),
+    // The Spotify album this one was verified to be (migration 028, ADR-0037).
+    // Only the ID is kept: the cover and the rest come from the discovery
+    // service's shared short-lived cache, never from this database. Written
+    // only by the server's own lookup, never from a client-sent reference, so
+    // one user cannot point everyone's copy of an album at another album. Not
+    // unique: two spellings of one album can both name the same Spotify album.
+    spotifyAlbumId: varchar("spotify_album_id", { length: 22 }),
+    // When a lookup last ran on this album, found or not. With no link it means
+    // "looked, nothing there" for every user until it ages out.
+    officialCheckedAt: timestamp("official_checked_at", {
+      withTimezone: true,
+    }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -620,6 +632,13 @@ export const albums = pgTable(
     uniqueIndex("albums_normalized_identity_unique").on(
       table.normalizedArtist,
       table.normalizedTitle,
+    ),
+    index("albums_spotify_album_id_idx")
+      .on(table.spotifyAlbumId)
+      .where(sql`${table.spotifyAlbumId} is not null`),
+    check(
+      "albums_spotify_album_id_check",
+      sql`${table.spotifyAlbumId} is null or ${table.spotifyAlbumId} ~ '^[A-Za-z0-9]{22}$'`,
     ),
   ],
 );
@@ -688,14 +707,19 @@ export const libraryItems = pgTable(
     // A favorite is an attribute of this saved relationship, not a third
     // list (ADR-0021): set in either list, cleared with the row.
     favoritedAt: timestamp("favorited_at", { withTimezone: true }),
-    // The official release (album concept only, ADR-0019) this record was
-    // matched to, with its provider artwork; migration 027. Deliberately not
-    // part of `confirmedRelease`: that is what the user reviewed and
-    // confirmed, this is provider data attached afterward and replaceable.
+    // Superseded by `albums.spotifyAlbumId` (migration 028, ADR-0037): the
+    // official album is now shared by every user of the album, and its content
+    // is cached rather than stored per user. Migration 028 empties
+    // `officialMatch`; nothing writes either column any more, and a later
+    // migration drops them once no running version reads them.
     officialMatch: jsonb("official_match").$type<OfficialMatch>(),
-    // When a lookup last ran, or the user cleared the match. Null means
-    // "never looked", which is what makes a record eligible for a lookup.
     officialMatchCheckedAt: timestamp("official_match_checked_at", {
+      withTimezone: true,
+    }),
+    // The user hid the official album for this record only (ADR-0036 rule 5,
+    // kept per user): the record shows as a custom entry to them and nobody
+    // else is affected. Cleared by "look again".
+    officialUnlinkedAt: timestamp("official_unlinked_at", {
       withTimezone: true,
     }),
     createdAt: timestamp("created_at", { withTimezone: true })

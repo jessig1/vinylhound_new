@@ -1,9 +1,31 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  isOfficialLookupMemoFresh,
+  OFFICIAL_LOOKUP_MEMO_MS,
   type OfficialMatchCandidate,
   pickOfficialAlbumMatch,
 } from "./official-match.ts";
+
+describe("isOfficialLookupMemoFresh", () => {
+  const now = new Date("2026-12-18T12:00:00.000Z");
+  const ago = (ms: number) => new Date(now.getTime() - ms);
+
+  it("believes a recent answer and forgets an old one", () => {
+    expect(isOfficialLookupMemoFresh(ago(1_000), now)).toBe(true);
+    expect(
+      isOfficialLookupMemoFresh(ago(OFFICIAL_LOOKUP_MEMO_MS - 1), now),
+    ).toBe(true);
+    expect(isOfficialLookupMemoFresh(ago(OFFICIAL_LOOKUP_MEMO_MS), now)).toBe(
+      false,
+    );
+  });
+
+  it("is never fresh when no lookup has run", () => {
+    expect(isOfficialLookupMemoFresh(null, now)).toBe(false);
+    expect(isOfficialLookupMemoFresh(undefined, now)).toBe(false);
+  });
+});
 
 function album(
   id: string,

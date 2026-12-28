@@ -15,7 +15,6 @@ import {
   type AnalyzeScanJob,
   type CropProvenance,
   type LibraryItemResult,
-  type OfficialMatch,
 } from "@vinylhound/contracts";
 
 import { createCoreDatabase, createScanDatabase } from "./database.ts";
@@ -25,6 +24,7 @@ import {
   getAccountExportForUser,
   listAccountsPendingDeletion,
 } from "./account-repository.ts";
+import { getAlbumPage, getScanDatesForUser } from "./album-repository.ts";
 import {
   getBatchCostSummary,
   getScanForUser,
@@ -50,9 +50,12 @@ import {
   deleteLibraryItem,
   getLibraryItemForUser,
   iterateLibraryItemsForUser,
+  linkAlbumToSpotifyAlbum,
   listFavoriteLibraryItemsForUser,
+  listLibraryItemsForAlbums,
   listLibraryItemsForUser,
-  setLibraryItemOfficialMatch,
+  recordOfficialLookupMiss,
+  setLibraryItemOfficialUnlinked,
   updateLibraryCopy,
   updateLibraryItem,
 } from "./library-repository.ts";
@@ -4902,21 +4905,21 @@ describe("P4.2 Task 6: durable account deletion and release_id FK policy (new AD
   });
 });
 
-describe("official match", () => {
-  const match = (albumId: string): OfficialMatch => ({
-    provider: "spotify",
-    albumId,
-    coverUrl: `https://i.scdn.co/image/${albumId}`,
-    sourceUrl: `https://open.spotify.com/album/${albumId}`,
-    matchedAt: "2026-12-18T14:00:00.000Z",
-  });
+describe("shared official albums", () => {
+  const SPOTIFY_A = "4sb0eMpDn3upAFfyi4q2rw";
+  const SPOTIFY_B = "7yBcSzHaSQ1ymaVFLZoGnc";
 
-  async function saveRecord(ownerId: string = userId) {
+  async function saveRecord(
+    ownerId: string = userId,
+    names: { artist: string; title: string } = {
+      artist: "Official Album Test",
+      title: `Official Album ${randomUUID()}`,
+    },
+  ) {
     const { record } = await placeLibraryRelease(coreDatabase.db, {
       userId: ownerId,
       placement: {
-        artist: "Official Match Test",
-        title: `Official Match ${randomUUID()}`,
+        ...names,
         releaseYear: 2021,
         label: null,
         catalogNumber: null,
@@ -4932,127 +4935,405 @@ describe("official match", () => {
         copy: null,
       },
     });
-    return record.libraryItem.id;
+    const item = await readItem(record.libraryItem.id, ownerId);
+    return { itemId: item.id, albumId: item.albumId! };
   }
 
-  it("starts unchecked and records a match without touching updatedAt", async () => {
-    const itemId = await saveRecord();
-    const before = await getLibraryItemForUser(
-      coreDatabase.db,
-      scanDatabase.db,
-      { userId, itemId },
-    );
+  function readItem(itemId: string, ownerId: string = userId) {
+    return getLibraryItemForUser(coreDatabase.db, scanDatabase.db, {
+      userId: ownerId,
+      itemId,
+    });
+  }
+
+  async function withSecondUser<T>(run: (otherUserId: string) => Promise<T>) {
+    const other = randomUUID();
+    await coreDatabase.db.insert(users).values({ id: other });
+    try {
+      return await run(other);
+    } finally {
+      await deleteTestAccount(other);
+    }
+  }
+
+  it("starts unlinked and unchecked, and a link does not touch updatedAt", async () => {
+    const { itemId, albumId } = await saveRecord();
+    const before = await readItem(itemId);
+    expect(before.albumId).toBe(albumId);
+    expect(before.officialAlbumId).toBeNull();
     expect(before.officialMatch).toBeNull();
     expect(before.officialMatchCheckedAt).toBeNull();
 
-    const after = await setLibraryItemOfficialMatch(
-      coreDatabase.db,
-      scanDatabase.db,
-      {
-        userId,
-        itemId,
-        match: match("4sb0eMpDn3upAFfyi4q2rw"),
-        mode: "if_unchecked",
-      },
-    );
-    expect(after.officialMatch).toEqual(match("4sb0eMpDn3upAFfyi4q2rw"));
-    expect(after.officialMatchCheckedAt).not.toBeNull();
-    // `updatedAt` is the "recent" sort key; matching must not reshuffle a
+    await expect(
+      linkAlbumToSpotifyAlbum(coreDatabase.db, {
+        albumId,
+        spotifyAlbumId: SPOTIFY_A,
+      }),
+    ).resolves.toBe(SPOTIFY_A);
+
+    const after = await readItem(itemId);
+    expect(after.officialAlbumId).toBe(SPOTIFY_A);
+    // The repository never holds provider content, and "warm" is the cache's
+    // to say, so a link alone leaves the checked date for the web layer.
+    expect(after.officialMatch).toBeNull();
+    expect(after.officialMatchCheckedAt).toBeNull();
+    // `updatedAt` is the "recent" sort key; linking must not reshuffle a
     // user's collection.
     expect(after.updatedAt).toBe(before.updatedAt);
   });
 
-  it("does not let an automatic lookup overwrite a decision already made", async () => {
-    const itemId = await saveRecord();
-    const first = await setLibraryItemOfficialMatch(
-      coreDatabase.db,
-      scanDatabase.db,
-      {
-        userId,
-        itemId,
-        match: match("4sb0eMpDn3upAFfyi4q2rw"),
-        mode: "if_unchecked",
-      },
-    );
-    const second = await setLibraryItemOfficialMatch(
-      coreDatabase.db,
-      scanDatabase.db,
-      {
-        userId,
-        itemId,
-        match: match("7yBcSzHaSQ1ymaVFLZoGnc"),
-        mode: "if_unchecked",
-      },
-    );
-    expect(second.officialMatch).toEqual(first.officialMatch);
-    expect(second.officialMatchCheckedAt).toBe(first.officialMatchCheckedAt);
-  });
-
-  it("keeps a cleared match cleared, and lets the user look again", async () => {
-    const itemId = await saveRecord();
-    await setLibraryItemOfficialMatch(coreDatabase.db, scanDatabase.db, {
-      userId,
-      itemId,
-      match: match("4sb0eMpDn3upAFfyi4q2rw"),
-      mode: "if_unchecked",
+  it("gives every user of the album the same link, with no second lookup", async () => {
+    const names = {
+      artist: "Shared Link Artist",
+      title: `Shared Link ${randomUUID()}`,
+    };
+    const first = await saveRecord(userId, names);
+    await linkAlbumToSpotifyAlbum(coreDatabase.db, {
+      albumId: first.albumId,
+      spotifyAlbumId: SPOTIFY_A,
     });
 
-    const cleared = await setLibraryItemOfficialMatch(
-      coreDatabase.db,
-      scanDatabase.db,
-      { userId, itemId, match: null, mode: "always" },
-    );
-    expect(cleared.officialMatch).toBeNull();
-    expect(cleared.officialMatchCheckedAt).not.toBeNull();
-
-    // A lookup that was already in flight must not put the match back.
-    const lateAutomatic = await setLibraryItemOfficialMatch(
-      coreDatabase.db,
-      scanDatabase.db,
-      {
-        userId,
-        itemId,
-        match: match("4sb0eMpDn3upAFfyi4q2rw"),
-        mode: "if_unchecked",
-      },
-    );
-    expect(lateAutomatic.officialMatch).toBeNull();
-
-    const again = await setLibraryItemOfficialMatch(
-      coreDatabase.db,
-      scanDatabase.db,
-      {
-        userId,
-        itemId,
-        match: match("7yBcSzHaSQ1ymaVFLZoGnc"),
-        mode: "always",
-      },
-    );
-    expect(again.officialMatch?.albumId).toBe("7yBcSzHaSQ1ymaVFLZoGnc");
+    await withSecondUser(async (otherUserId) => {
+      // Saved after the link exists: the second user lands on the same album
+      // row and is linked before anything has looked for them.
+      const second = await saveRecord(otherUserId, names);
+      expect(second.albumId).toBe(first.albumId);
+      expect(second.itemId).not.toBe(first.itemId);
+      const seen = await readItem(second.itemId, otherUserId);
+      expect(seen.officialAlbumId).toBe(SPOTIFY_A);
+    });
   });
 
-  it("only lets the owner change a record, and reports others as not found", async () => {
-    const itemId = await saveRecord();
-    const stranger = randomUUID();
-    await coreDatabase.db.insert(users).values({ id: stranger });
-    try {
-      await expect(
-        setLibraryItemOfficialMatch(coreDatabase.db, scanDatabase.db, {
-          userId: stranger,
-          itemId,
-          match: match("4sb0eMpDn3upAFfyi4q2rw"),
-          mode: "always",
-        }),
-      ).rejects.toMatchObject({ code: "not_found" });
-      const untouched = await getLibraryItemForUser(
+  it("keeps the first link: a later one is ignored, and racing writers converge", async () => {
+    const { albumId } = await saveRecord();
+    const results = await Promise.all([
+      linkAlbumToSpotifyAlbum(coreDatabase.db, {
+        albumId,
+        spotifyAlbumId: SPOTIFY_A,
+      }),
+      linkAlbumToSpotifyAlbum(coreDatabase.db, {
+        albumId,
+        spotifyAlbumId: SPOTIFY_B,
+      }),
+    ]);
+    expect(results[0]).toBe(results[1]);
+
+    const later = await linkAlbumToSpotifyAlbum(coreDatabase.db, {
+      albumId,
+      spotifyAlbumId: results[0] === SPOTIFY_A ? SPOTIFY_B : SPOTIFY_A,
+    });
+    expect(later).toBe(results[0]);
+
+    const [row] = await coreDatabase.db
+      .select({ spotifyAlbumId: albums.spotifyAlbumId })
+      .from(albums)
+      .where(eq(albums.id, albumId));
+    expect(row!.spotifyAlbumId).toBe(results[0]);
+  });
+
+  it("rejects an unknown album and an ID that is not a Spotify album ID", async () => {
+    await expect(
+      linkAlbumToSpotifyAlbum(coreDatabase.db, {
+        albumId: randomUUID(),
+        spotifyAlbumId: SPOTIFY_A,
+      }),
+    ).rejects.toMatchObject({ code: "not_found" });
+
+    const { albumId } = await saveRecord();
+    await expect(
+      linkAlbumToSpotifyAlbum(coreDatabase.db, {
+        albumId,
+        spotifyAlbumId: "not-a-spotify-id",
+      }),
+    ).rejects.toThrow();
+  });
+
+  it("lets name variants of one album share a Spotify ID", async () => {
+    const one = await saveRecord();
+    const two = await saveRecord();
+    expect(two.albumId).not.toBe(one.albumId);
+    for (const { albumId } of [one, two]) {
+      await linkAlbumToSpotifyAlbum(coreDatabase.db, {
+        albumId,
+        spotifyAlbumId: SPOTIFY_B,
+      });
+    }
+    const [a, b] = await Promise.all([
+      readItem(one.itemId),
+      readItem(two.itemId),
+    ]);
+    expect(a.officialAlbumId).toBe(SPOTIFY_B);
+    expect(b.officialAlbumId).toBe(SPOTIFY_B);
+  });
+
+  it("remembers a miss for every user, and only until it ages out", async () => {
+    const names = {
+      artist: "No Match Artist",
+      title: `No Match ${randomUUID()}`,
+    };
+    const mine = await saveRecord(userId, names);
+
+    await withSecondUser(async (otherUserId) => {
+      const theirs = await saveRecord(otherUserId, names);
+      expect((await readItem(mine.itemId)).officialMatchCheckedAt).toBeNull();
+
+      await recordOfficialLookupMiss(coreDatabase.db, {
+        albumId: mine.albumId,
+      });
+      for (const [itemId, owner] of [
+        [mine.itemId, userId],
+        [theirs.itemId, otherUserId],
+      ] as const) {
+        const seen = await readItem(itemId, owner);
+        expect(seen.officialAlbumId).toBeNull();
+        expect(seen.officialMatchCheckedAt).not.toBeNull();
+      }
+
+      // After the memo window the lookup is due again, for both.
+      await coreDatabase.db
+        .update(albums)
+        .set({
+          officialCheckedAt: new Date(Date.now() - 31 * 24 * 60 * 60 * 1000),
+        })
+        .where(eq(albums.id, mine.albumId));
+      expect((await readItem(mine.itemId)).officialMatchCheckedAt).toBeNull();
+      expect(
+        (await readItem(theirs.itemId, otherUserId)).officialMatchCheckedAt,
+      ).toBeNull();
+    });
+  });
+
+  it("does not let a recorded miss disturb a linked album", async () => {
+    const { itemId, albumId } = await saveRecord();
+    await linkAlbumToSpotifyAlbum(coreDatabase.db, {
+      albumId,
+      spotifyAlbumId: SPOTIFY_A,
+    });
+    await recordOfficialLookupMiss(coreDatabase.db, { albumId });
+    const seen = await readItem(itemId);
+    expect(seen.officialAlbumId).toBe(SPOTIFY_A);
+    expect(seen.officialMatchCheckedAt).toBeNull();
+  });
+
+  it("lets a user unlink their own record without changing anyone else's", async () => {
+    const names = {
+      artist: "Unlink Artist",
+      title: `Unlink ${randomUUID()}`,
+    };
+    const mine = await saveRecord(userId, names);
+    await linkAlbumToSpotifyAlbum(coreDatabase.db, {
+      albumId: mine.albumId,
+      spotifyAlbumId: SPOTIFY_A,
+    });
+
+    await withSecondUser(async (otherUserId) => {
+      const theirs = await saveRecord(otherUserId, names);
+      const before = await readItem(mine.itemId);
+
+      const unlinked = await setLibraryItemOfficialUnlinked(
         coreDatabase.db,
         scanDatabase.db,
-        { userId, itemId },
+        { userId, itemId: mine.itemId, unlinked: true },
       );
-      expect(untouched.officialMatch).toBeNull();
-      expect(untouched.officialMatchCheckedAt).toBeNull();
-    } finally {
-      await deleteTestAccount(stranger);
+      expect(unlinked.officialAlbumId).toBeNull();
+      // "Checked": a hidden record is never looked up again on its own.
+      expect(unlinked.officialMatchCheckedAt).not.toBeNull();
+      expect(unlinked.updatedAt).toBe(before.updatedAt);
+
+      expect((await readItem(theirs.itemId, otherUserId)).officialAlbumId).toBe(
+        SPOTIFY_A,
+      );
+
+      const restored = await setLibraryItemOfficialUnlinked(
+        coreDatabase.db,
+        scanDatabase.db,
+        { userId, itemId: mine.itemId, unlinked: false },
+      );
+      expect(restored.officialAlbumId).toBe(SPOTIFY_A);
+      expect(restored.officialMatchCheckedAt).toBeNull();
+    });
+  });
+
+  it("only lets the owner unlink a record, and reports others as not found", async () => {
+    const { itemId, albumId } = await saveRecord();
+    await linkAlbumToSpotifyAlbum(coreDatabase.db, {
+      albumId,
+      spotifyAlbumId: SPOTIFY_A,
+    });
+    await withSecondUser(async (stranger) => {
+      await expect(
+        setLibraryItemOfficialUnlinked(coreDatabase.db, scanDatabase.db, {
+          userId: stranger,
+          itemId,
+          unlinked: true,
+        }),
+      ).rejects.toMatchObject({ code: "not_found" });
+    });
+    const untouched = await readItem(itemId);
+    expect(untouched.officialAlbumId).toBe(SPOTIFY_A);
+  });
+});
+
+describe("shared album page", () => {
+  async function saveRecord(
+    ownerId: string,
+    names: { artist: string; title: string },
+  ) {
+    const { record } = await placeLibraryRelease(coreDatabase.db, {
+      userId: ownerId,
+      placement: {
+        ...names,
+        releaseYear: 1999,
+        label: "Page Test Records",
+        catalogNumber: null,
+        barcode: null,
+        releaseDate: null,
+        country: null,
+        format: null,
+        packaging: null,
+        releaseStatus: null,
+        catalogReference: null,
+        list: "collection",
+        notes: "private note",
+        copy: null,
+      },
+    });
+    const item = await getLibraryItemForUser(coreDatabase.db, scanDatabase.db, {
+      userId: ownerId,
+      itemId: record.libraryItem.id,
+    });
+    return { itemId: item.id, albumId: item.albumId! };
+  }
+
+  it("reports a custom entry as its own page, with the pressings recorded under it", async () => {
+    const { albumId } = await saveRecord(userId, {
+      artist: "Page Test Artist",
+      title: `Custom Page ${randomUUID()}`,
+    });
+    const page = await getAlbumPage(coreDatabase.db, { albumId });
+    expect(page.spotifyAlbumId).toBeNull();
+    expect(page.canonicalAlbumId).toBe(albumId);
+    expect(page.albumIds).toEqual([albumId]);
+    expect(page.pressings).toHaveLength(1);
+    expect(page.pressings[0]).toMatchObject({
+      releaseYear: 1999,
+      label: "Page Test Records",
+    });
+  });
+
+  it("reports an unknown album as not found", async () => {
+    await expect(
+      getAlbumPage(coreDatabase.db, { albumId: randomUUID() }),
+    ).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("sends name variants of one Spotify album to the oldest row", async () => {
+    // Unique per run: the oldest row carrying an ID is canonical, so an ID
+    // reused across runs of a persistent database would point at an old run.
+    const spotifyId = randomUUID().replaceAll("-", "").slice(0, 22);
+    const older = await saveRecord(userId, {
+      artist: "Variant Artist",
+      title: `Variant ${randomUUID()}`,
+    });
+    const newer = await saveRecord(userId, {
+      artist: "Variant Artist (Remastered)",
+      title: `Variant ${randomUUID()}`,
+    });
+    await coreDatabase.db
+      .update(albums)
+      .set({ createdAt: new Date(Date.now() - 24 * 60 * 60 * 1000) })
+      .where(eq(albums.id, older.albumId));
+    for (const { albumId } of [older, newer]) {
+      await linkAlbumToSpotifyAlbum(coreDatabase.db, {
+        albumId,
+        spotifyAlbumId: spotifyId,
+      });
     }
+
+    const fromNewer = await getAlbumPage(coreDatabase.db, {
+      albumId: newer.albumId,
+    });
+    const fromOlder = await getAlbumPage(coreDatabase.db, {
+      albumId: older.albumId,
+    });
+    expect(fromNewer.canonicalAlbumId).toBe(older.albumId);
+    expect(fromOlder.canonicalAlbumId).toBe(older.albumId);
+    // Both rows' records and pressings belong to the one page.
+    expect(new Set(fromOlder.albumIds)).toEqual(
+      new Set([older.albumId, newer.albumId]),
+    );
+    expect(fromOlder.pressings.length).toBeGreaterThanOrEqual(2);
+    // The page is named after the canonical row, whichever address was asked.
+    expect(fromNewer.artist).toBe("Variant Artist");
+
+    const mine = await listLibraryItemsForAlbums(
+      coreDatabase.db,
+      scanDatabase.db,
+      { userId, albumIds: fromOlder.albumIds },
+    );
+    expect(new Set(mine.map((item) => item.id))).toEqual(
+      new Set([older.itemId, newer.itemId]),
+    );
+  });
+
+  it("lists only the signed-in user's own records on a shared album", async () => {
+    const names = {
+      artist: "Shared Page Artist",
+      title: `Shared Page ${randomUUID()}`,
+    };
+    const mine = await saveRecord(userId, names);
+
+    const other = randomUUID();
+    await coreDatabase.db.insert(users).values({ id: other });
+    try {
+      const theirs = await saveRecord(other, names);
+      expect(theirs.albumId).toBe(mine.albumId);
+
+      const seenByMe = await listLibraryItemsForAlbums(
+        coreDatabase.db,
+        scanDatabase.db,
+        { userId, albumIds: [mine.albumId] },
+      );
+      const seenByThem = await listLibraryItemsForAlbums(
+        coreDatabase.db,
+        scanDatabase.db,
+        { userId: other, albumIds: [mine.albumId] },
+      );
+      expect(seenByMe.map((item) => item.id)).toEqual([mine.itemId]);
+      expect(seenByThem.map((item) => item.id)).toEqual([theirs.itemId]);
+
+      // A stranger with no record on the album gets an empty panel, not an error.
+      await expect(
+        listLibraryItemsForAlbums(coreDatabase.db, scanDatabase.db, {
+          userId: randomUUID(),
+          albumIds: [mine.albumId],
+        }),
+      ).resolves.toEqual([]);
+    } finally {
+      await deleteTestAccount(other);
+    }
+  });
+
+  it("gives scan dates only for the user's own scans", async () => {
+    const scan = await createOrGetScan(scanDatabase.db, {
+      userId,
+      source: "single_upload",
+      idempotencyKey: `album-page-scan-${randomUUID()}`,
+    });
+    const dates = await getScanDatesForUser(scanDatabase.db, {
+      userId,
+      scanIds: [scan.record.id, randomUUID()],
+    });
+    expect([...dates.keys()]).toEqual([scan.record.id]);
+    expect(new Date(dates.get(scan.record.id)!).getTime()).not.toBeNaN();
+
+    const stranger = await getScanDatesForUser(scanDatabase.db, {
+      userId: randomUUID(),
+      scanIds: [scan.record.id],
+    });
+    expect(stranger.size).toBe(0);
+    await expect(
+      getScanDatesForUser(scanDatabase.db, { userId, scanIds: [] }),
+    ).resolves.toEqual(new Map());
   });
 });

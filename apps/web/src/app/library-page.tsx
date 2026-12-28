@@ -6,6 +6,7 @@ import { listLibraryItemsForUser } from "@vinylhound/database";
 
 import { requireUserId } from "@/server/auth";
 import { getServerContext } from "@/server/context";
+import { withOfficialMatches } from "@/server/official-match";
 
 import { LibraryGrid } from "./library-grid";
 import { LibraryToolbar } from "./library-toolbar";
@@ -34,6 +35,7 @@ export async function LibraryPage({
     context.database.scan,
     { userId, list, query, sort },
   );
+  const items = await withOfficialMatches(context, userId, library.items);
   const wishlist = list === "wishlist";
 
   return (
@@ -55,10 +57,10 @@ export async function LibraryPage({
         title={title}
       />
 
-      {library.items.length ? (
+      {items.length ? (
         <LibraryGrid
           initialCursor={library.nextCursor}
-          initialItems={library.items}
+          initialItems={items}
           key={`${list}:${query ?? ""}:${sort}`}
           label={title}
           list={list}

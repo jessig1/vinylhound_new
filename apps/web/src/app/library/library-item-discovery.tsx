@@ -44,19 +44,23 @@ const SpotifyAlbumContext = createContext<SpotifyAlbumState>({
  * failed or skipped lookup just leaves state empty: the rest of the page
  * already renders fine without it.
  *
- * The cover is deliberately not read from here: it comes from the stored
- * official match, so clearing the match removes it everywhere at once.
+ * The cover is deliberately not read from here: it comes from the official
+ * match, so hiding the match removes it everywhere at once.
  */
 export function LibraryItemDiscoveryProvider({
   catalogReference,
   officialMatch,
+  officialAlbumId = null,
   children,
 }: {
   catalogReference: CatalogReference | null;
   officialMatch: OfficialMatch | null;
+  /** The shared album's verified Spotify ID, known even while the cover is not. */
+  officialAlbumId?: string | null;
   children: ReactNode;
 }) {
   const spotifyAlbumId =
+    officialAlbumId ??
     officialMatch?.albumId ??
     (catalogReference?.provider === "spotify"
       ? catalogReference.releaseGroupId

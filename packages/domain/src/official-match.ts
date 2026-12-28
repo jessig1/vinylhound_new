@@ -64,6 +64,25 @@ function artistMatches(wanted: string, candidateArtist: string) {
   return credited.some((name) => canonicalArtist(name) === wanted);
 }
 
+/**
+ * How long "looked, found nothing" is believed for an album (ADR-0037). The
+ * answer belongs to the shared album, so one user's lookup spares every other
+ * user the same provider call; it ages out so an album Spotify adds later, or
+ * one a better title now matches, is found eventually.
+ */
+export const OFFICIAL_LOOKUP_MEMO_MS = 30 * 24 * 60 * 60 * 1_000;
+
+/** True while an album's last lookup is recent enough not to be repeated. */
+export function isOfficialLookupMemoFresh(
+  checkedAt: Date | null | undefined,
+  now: Date,
+): boolean {
+  return (
+    checkedAt != null &&
+    now.getTime() - checkedAt.getTime() < OFFICIAL_LOOKUP_MEMO_MS
+  );
+}
+
 export function pickOfficialAlbumMatch<T extends OfficialMatchCandidate>(
   wanted: OfficialMatchWanted,
   candidates: readonly T[],

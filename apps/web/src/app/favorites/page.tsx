@@ -6,6 +6,7 @@ import { listFavoriteLibraryItemsForUser } from "@vinylhound/database";
 
 import { requireUserId } from "@/server/auth";
 import { getServerContext } from "@/server/context";
+import { withOfficialMatches } from "@/server/official-match";
 
 import { LibraryGrid } from "../library-grid";
 import { firstValue } from "../library-page";
@@ -36,6 +37,7 @@ export default async function FavoritesPage({
     context.database.scan,
     { userId, query, sort },
   );
+  const items = await withOfficialMatches(context, userId, favorites.items);
 
   return (
     <main className="content-page library-page">
@@ -51,10 +53,10 @@ export default async function FavoritesPage({
 
       <LibraryToolbar query={query ?? ""} sort={sort} title="Your favorites" />
 
-      {favorites.items.length ? (
+      {items.length ? (
         <LibraryGrid
           initialCursor={favorites.nextCursor}
-          initialItems={favorites.items}
+          initialItems={items}
           key={`favorites:${query ?? ""}:${sort}`}
           label="Your favorites"
           query={query ?? ""}

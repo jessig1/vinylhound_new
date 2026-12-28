@@ -448,3 +448,261 @@ describe("createSpotifyDiscovery", () => {
     expect((failure as Error).message).toContain("Service temporarily down");
   });
 });
+
+const surrenderAlbum = {
+  id: "3pEUJ0xkJ8tYQxVnWJvWx8",
+  name: "Surrender",
+  album_type: "album",
+  artists: [{ id: "0kbYTNQb4Pb1rPbbaF0pT4", name: "RÜFÜS DU SOL" }],
+  images: [{ url: "https://i.test/surrender-640.jpg" }],
+  release_date: "2021-10-22",
+  total_tracks: 12,
+};
+
+function apiCalls(calls: string[]) {
+  return calls.filter((url) => url !== TOKEN_URL).map((url) => new URL(url));
+}
+
+describe("createSpotifyDiscovery shared album cache", () => {
+  it("serves every caller of one album from a single fetch", async () => {
+    const { provider, calls } = createProvider((url) => {
+      if (url === TOKEN_URL) return jsonResponse(tokenBody);
+      return jsonResponse(kindOfBlueAlbum);
+    });
+
+    const [first, second] = await Promise.all([
+      provider.getAlbum({ albumId: kindOfBlueAlbum.id, userId }),
+      provider.getAlbum({
+        albumId: kindOfBlueAlbum.id,
+        userId: "someone-else",
+      }),
+    ]);
+    await provider.getAlbum({ albumId: kindOfBlueAlbum.id, userId });
+
+    expect(first.title).toBe("Kind of Blue");
+    expect(second.title).toBe("Kind of Blue");
+    // Two concurrent callers share one in-flight request; the third hits the cache.
+    expect(apiCalls(calls)).toHaveLength(1);
+  });
+
+  it("keeps an album longer than a search, and drops it once its own TTL passes", async () => {
+    let clock = 0;
+    const { provider, calls } = createProvider(
+      (url) => {
+        if (url === TOKEN_URL) return jsonResponse(tokenBody);
+        return jsonResponse(kindOfBlueAlbum);
+      },
+      {
+        now: () => clock,
+        cacheTtlMs: 1_000,
+        albumCacheTtlMs: 5_000,
+      },
+    );
+
+    await provider.getAlbum({ albumId: kindOfBlueAlbum.id, userId });
+    clock = 4_000;
+    await provider.getAlbum({ albumId: kindOfBlueAlbum.id, userId });
+    expect(apiCalls(calls)).toHaveLength(1);
+
+    clock = 5_001;
+    await provider.getAlbum({ albumId: kindOfBlueAlbum.id, userId });
+    expect(apiCalls(calls)).toHaveLength(2);
+  });
+
+  it("remembers an album Spotify does not have, briefly", async () => {
+    let clock = 0;
+    const { provider, calls } = createProvider(
+      (url) => {
+        if (url === TOKEN_URL) return jsonResponse(tokenBody);
+        return jsonResponse({ error: { status: 404 } }, 404);
+      },
+      { now: () => clock, notFoundCacheTtlMs: 1_000 },
+    );
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await expect(
+        provider.getAlbum({ albumId: kindOfBlueAlbum.id, userId }),
+      ).rejects.toMatchObject({ category: "not_found" });
+    }
+    expect(apiCalls(calls)).toHaveLength(1);
+
+    clock = 1_001;
+    await expect(
+      provider.getAlbum({ albumId: kindOfBlueAlbum.id, userId }),
+    ).rejects.toMatchObject({ category: "not_found" });
+    expect(apiCalls(calls)).toHaveLength(2);
+  });
+
+  it("summarizes many albums with one batch request and fills the cache for getAlbum", async () => {
+    const { provider, calls } = createProvider((url) => {
+      if (url === TOKEN_URL) return jsonResponse(tokenBody);
+      return jsonResponse({ albums: [kindOfBlueAlbum, surrenderAlbum] });
+    });
+
+    const result = await provider.getAlbumSummaries({
+      albumIds: [kindOfBlueAlbum.id, surrenderAlbum.id, kindOfBlueAlbum.id],
+      maxFetches: 20,
+      userId,
+    });
+
+    expect(result.pendingIds).toEqual([]);
+    expect(result.missingIds).toEqual([]);
+    expect(result.albums.map((album) => album.title).sort()).toEqual([
+      "Kind of Blue",
+      "Surrender",
+    ]);
+    expect(result.albums[0]).toMatchObject({
+      coverUrl: expect.stringMatching(/^https:\/\/i\.test\//),
+    });
+    const [batch] = apiCalls(calls);
+    expect(batch?.pathname).toBe("/v1/albums");
+    expect(batch?.searchParams.get("ids")).toBe(
+      `${kindOfBlueAlbum.id},${surrenderAlbum.id}`,
+    );
+
+    // The batch warmed the per-album cache that the album page reads.
+    await provider.getAlbum({ albumId: surrenderAlbum.id, userId });
+    expect(apiCalls(calls)).toHaveLength(1);
+  });
+
+  it("answers warm albums for free and only spends the budget on cold ones", async () => {
+    const { provider, calls } = createProvider((url) => {
+      if (url === TOKEN_URL) return jsonResponse(tokenBody);
+      if (url.includes("/albums?")) {
+        const ids = new URL(url).searchParams.get("ids")?.split(",") ?? [];
+        return jsonResponse({
+          albums: ids.map((id) => ({ ...kindOfBlueAlbum, id })),
+        });
+      }
+      return jsonResponse(kindOfBlueAlbum);
+    });
+    await provider.getAlbum({ albumId: kindOfBlueAlbum.id, userId });
+    const before = apiCalls(calls).length;
+
+    const cold = [
+      "aaaaaaaaaaaaaaaaaaaaaa",
+      "bbbbbbbbbbbbbbbbbbbbbb",
+      "cccccccccccccccccccccc",
+    ];
+    const result = await provider.getAlbumSummaries({
+      albumIds: [kindOfBlueAlbum.id, ...cold],
+      maxFetches: 2,
+      userId,
+    });
+
+    expect(result.albums.map((album) => album.id).sort()).toEqual(
+      [kindOfBlueAlbum.id, cold[0], cold[1]].sort(),
+    );
+    expect(result.pendingIds).toEqual([cold[2]]);
+    // One batch request for the two cold albums that fit the budget.
+    expect(apiCalls(calls)).toHaveLength(before + 1);
+  });
+
+  it("reports an album the batch returns null for as missing, and remembers it", async () => {
+    const { provider, calls } = createProvider((url) => {
+      if (url === TOKEN_URL) return jsonResponse(tokenBody);
+      return jsonResponse({ albums: [kindOfBlueAlbum, null] });
+    });
+    const gone = "dddddddddddddddddddddd";
+
+    const result = await provider.getAlbumSummaries({
+      albumIds: [kindOfBlueAlbum.id, gone],
+      maxFetches: 20,
+      userId,
+    });
+    expect(result.albums).toHaveLength(1);
+    expect(result.missingIds).toEqual([gone]);
+
+    await provider.getAlbumSummaries({
+      albumIds: [gone],
+      maxFetches: 20,
+      userId,
+    });
+    expect(apiCalls(calls)).toHaveLength(1);
+  });
+
+  it("treats a malformed ID as missing without a request", async () => {
+    const { provider, calls } = createProvider((url) => {
+      if (url === TOKEN_URL) return jsonResponse(tokenBody);
+      throw new Error("should not reach the API");
+    });
+    const result = await provider.getAlbumSummaries({
+      albumIds: ["not-an-id"],
+      maxFetches: 20,
+      userId,
+    });
+    expect(result).toEqual({
+      albums: [],
+      pendingIds: [],
+      missingIds: ["not-an-id"],
+    });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("makes no request at all with a zero budget", async () => {
+    const { provider, calls } = createProvider((url) => {
+      if (url === TOKEN_URL) return jsonResponse(tokenBody);
+      throw new Error("should not reach the API");
+    });
+    const result = await provider.getAlbumSummaries({
+      albumIds: [kindOfBlueAlbum.id],
+      maxFetches: 0,
+      userId,
+    });
+    expect(result.pendingIds).toEqual([kindOfBlueAlbum.id]);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("leaves albums pending, not failed, when Spotify rate limits the batch", async () => {
+    const { provider } = createProvider((url) => {
+      if (url === TOKEN_URL) return jsonResponse(tokenBody);
+      return jsonResponse({}, 429);
+    });
+    const result = await provider.getAlbumSummaries({
+      albumIds: [kindOfBlueAlbum.id, surrenderAlbum.id],
+      maxFetches: 20,
+      userId,
+    });
+    expect(result.albums).toEqual([]);
+    expect(result.pendingIds.sort()).toEqual(
+      [kindOfBlueAlbum.id, surrenderAlbum.id].sort(),
+    );
+  });
+
+  it("falls back to one request per album when the batch endpoint fails", async () => {
+    const { provider, calls } = createProvider((url) => {
+      if (url === TOKEN_URL) return jsonResponse(tokenBody);
+      const { pathname } = new URL(url);
+      if (pathname === "/v1/albums") return jsonResponse({}, 502);
+      return jsonResponse(
+        pathname.endsWith(surrenderAlbum.id) ? surrenderAlbum : kindOfBlueAlbum,
+      );
+    });
+    const result = await provider.getAlbumSummaries({
+      albumIds: [kindOfBlueAlbum.id, surrenderAlbum.id],
+      maxFetches: 20,
+      userId,
+    });
+    expect(result.albums.map((album) => album.title).sort()).toEqual([
+      "Kind of Blue",
+      "Surrender",
+    ]);
+    expect(result.pendingIds).toEqual([]);
+    expect(apiCalls(calls)).toHaveLength(3);
+  });
+
+  it("still raises rejected credentials, which no later call would fix", async () => {
+    const { provider } = createProvider((url) => {
+      if (url === TOKEN_URL)
+        return jsonResponse({ error: "invalid_client" }, 400);
+      return jsonResponse({});
+    });
+    await expect(
+      provider.getAlbumSummaries({
+        albumIds: [kindOfBlueAlbum.id],
+        maxFetches: 20,
+        userId,
+      }),
+    ).rejects.toMatchObject({ category: "not_configured" });
+  });
+});

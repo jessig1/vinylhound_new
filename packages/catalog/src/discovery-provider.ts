@@ -29,6 +29,29 @@ export interface GetDiscoveryAlbumInput {
   userId: string;
 }
 
+export interface GetDiscoveryAlbumSummariesInput {
+  albumIds: readonly string[];
+  /**
+   * The most albums this call may fetch from the provider. Albums already in
+   * the shared cache cost nothing and are not counted, so a page of mostly
+   * warm albums is answered whole and a cold one is filled a bounded chunk at
+   * a time instead of fanning out one upstream call per record.
+   */
+  maxFetches: number;
+  userId: string;
+}
+
+/**
+ * Every ID asked about lands in exactly one list: `albums` (found),
+ * `missingIds` (the provider says there is no such album) or `pendingIds`
+ * (not fetched this time: over the fetch budget, or the provider failed).
+ */
+export interface DiscoveryAlbumSummaries {
+  albums: DiscoveryAlbum[];
+  pendingIds: string[];
+  missingIds: string[];
+}
+
 /**
  * Browsing and artwork, kept separate from {@link CatalogProvider}.
  *
@@ -43,6 +66,13 @@ export interface DiscoveryProvider {
     input: GetDiscoveryArtistInput,
   ): Promise<{ artist: DiscoveryArtist; albums: DiscoveryAlbum[] }>;
   getAlbum(input: GetDiscoveryAlbumInput): Promise<DiscoveryAlbumDetail>;
+  /**
+   * Summaries (no tracklist) for many albums, served from the cache every
+   * user shares. The one call a grid makes to show official covers.
+   */
+  getAlbumSummaries(
+    input: GetDiscoveryAlbumSummariesInput,
+  ): Promise<DiscoveryAlbumSummaries>;
 }
 
 /** Shared by `apps/web`'s HTTP boundary and `apps/discovery` so the two never disagree on status mapping. */

@@ -3,9 +3,12 @@ import { z } from "zod";
 import {
   DiscoverySearchQuerySchema,
   DiscoveryAlbumDetailResponseSchema,
+  DiscoveryAlbumSummariesQuerySchema,
+  DiscoveryAlbumSummariesResponseSchema,
   DiscoveryArtistDetailResponseSchema,
   DiscoverySearchResponseSchema,
   GetCatalogReleaseResponseSchema,
+  MAX_ALBUM_SUMMARY_IDS,
   SearchCatalogReleasesResponseSchema,
 } from "@vinylhound/contracts";
 import { DiscoveryProviderError } from "@vinylhound/catalog";
@@ -196,12 +199,45 @@ export function createRoutes(context: DiscoveryServiceContext) {
     },
   );
 
+  const discoveryAlbumSummaries = withRoute(
+    "discovery.albums.summaries",
+    async (request: Request, { requestId }: RequestContext) => {
+      const userId = requireServiceUserId(
+        request,
+        context.config.DISCOVERY_SERVICE_SHARED_SECRET,
+      );
+      const url = new URL(request.url);
+      const parsed = DiscoveryAlbumSummariesQuerySchema.safeParse({
+        ids: url.searchParams.get("ids"),
+        maxFetches: url.searchParams.get("maxFetches") ?? undefined,
+      });
+      if (!parsed.success) {
+        throw new HttpError(
+          400,
+          "invalid_discovery_query",
+          `Album summaries need 1-${MAX_ALBUM_SUMMARY_IDS} comma-separated Spotify album IDs and a maxFetches of 0-40.`,
+        );
+      }
+      const summaries = await requireDiscovery(context).getAlbumSummaries({
+        albumIds: parsed.data.ids,
+        maxFetches: parsed.data.maxFetches,
+        userId,
+      });
+      return jsonResponse(
+        DiscoveryAlbumSummariesResponseSchema.parse(summaries),
+        200,
+        requestId,
+      );
+    },
+  );
+
   return {
     catalogSearch,
     catalogReleaseDetails,
     discoverySearch,
     discoveryArtist,
     discoveryAlbum,
+    discoveryAlbumSummaries,
   };
 }
 
@@ -242,6 +278,9 @@ export async function dispatch(
     }
     if (segments[3] === "artists" && segments.length === 5) {
       return routes.discoveryArtist(request, segments[4]!);
+    }
+    if (segments[3] === "albums" && segments.length === 4) {
+      return routes.discoveryAlbumSummaries(request);
     }
     if (segments[3] === "albums" && segments.length === 5) {
       return routes.discoveryAlbum(request, segments[4]!);

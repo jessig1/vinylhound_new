@@ -76,6 +76,13 @@ function stubDiscovery(): DiscoveryProvider {
     async getAlbum() {
       return { ...album, label: null, barcode: null, genres: [], tracks: [] };
     },
+    async getAlbumSummaries({ albumIds }) {
+      return {
+        albums: albumIds.includes(album.id) ? [album] : [],
+        pendingIds: [],
+        missingIds: albumIds.filter((id) => id !== album.id),
+      };
+    },
   };
 }
 
@@ -177,6 +184,55 @@ describe("dispatch", () => {
       routes,
     );
     expect(albumDetail.status).toBe(200);
+  });
+
+  it("answers album summaries for many IDs in one request", async () => {
+    const routes = createRoutes(createContext());
+    const unknownId = "2weenld61qoidwYuZ1GESB";
+    const response = await dispatch(
+      authedRequest(
+        `/internal/v1/discovery/albums?ids=${album.id},${unknownId},${album.id}&maxFetches=5`,
+      ),
+      routes,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      albums: [album],
+      pendingIds: [],
+      missingIds: [unknownId],
+    });
+  });
+
+  it("rejects album summaries with no IDs, a malformed ID, or too many", async () => {
+    const routes = createRoutes(createContext());
+    const tooMany = Array.from(
+      { length: 101 },
+      (_, index) => `${String(index).padStart(2, "0")}weenld61qoidwYuZ1GE`,
+    ).join(",");
+    for (const query of [
+      "",
+      "?ids=",
+      "?ids=not-an-id",
+      `?ids=${tooMany}`,
+      `?ids=${album.id}&maxFetches=-1`,
+    ]) {
+      const response = await dispatch(
+        authedRequest(`/internal/v1/discovery/albums${query}`),
+        routes,
+      );
+      expect(response.status, query).toBe(400);
+    }
+  });
+
+  it("requires a service token for album summaries", async () => {
+    const routes = createRoutes(createContext());
+    const response = await dispatch(
+      new Request(
+        `http://discovery.internal/internal/v1/discovery/albums?ids=${album.id}`,
+      ),
+      routes,
+    );
+    expect(response.status).toBe(401);
   });
 
   it("answers 503 discovery_not_configured when no Spotify adapter is wired up", async () => {

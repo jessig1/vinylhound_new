@@ -8,6 +8,7 @@ import {
 
 import { requireUserId } from "@/server/auth";
 import { getServerContext } from "@/server/context";
+import { withOfficialMatches } from "@/server/official-match";
 
 import { CoverArt } from "../cover-art";
 import { uncheckedOfficialMatchIds } from "../official-match-ids";
@@ -48,6 +49,14 @@ export default async function DashboardPage() {
         list: "wishlist",
       }),
     ]);
+  // Covers come from the cache every user shares, so a warm album shows its
+  // official cover on first paint; cold ones fill in through the resolver below.
+  const previewItems = await withOfficialMatches(context, userId, [
+    ...collection.items,
+    ...wishlist.items,
+  ]);
+  const collectionItems = previewItems.slice(0, collection.items.length);
+  const wishlistItems = previewItems.slice(collection.items.length);
 
   return (
     <main className="dashboard-page content-page">
@@ -85,14 +94,14 @@ export default async function DashboardPage() {
 
       <div className="dashboard-columns">
         <LibraryPreview
-          albums={collection.items}
+          albums={collectionItems}
           count={collectionCount}
           emptyMessage="Records you add to your shelf will appear here."
           href="/collection"
           title="Collection"
         />
         <LibraryPreview
-          albums={wishlist.items}
+          albums={wishlistItems}
           count={wishlistCount}
           emptyMessage="Records you save for later will appear here."
           href="/wishlist"
@@ -100,10 +109,7 @@ export default async function DashboardPage() {
         />
       </div>
       <OfficialMatchResolver
-        itemIds={uncheckedOfficialMatchIds([
-          ...collection.items,
-          ...wishlist.items,
-        ])}
+        itemIds={uncheckedOfficialMatchIds(previewItems)}
       />
     </main>
   );

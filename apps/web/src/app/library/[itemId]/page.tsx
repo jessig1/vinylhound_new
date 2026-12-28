@@ -10,6 +10,7 @@ import {
 
 import { requireUserId } from "@/server/auth";
 import { getServerContext } from "@/server/context";
+import { withOfficialMatches } from "@/server/official-match";
 
 import { CoverArt } from "../../cover-art";
 import { toneForId } from "../../library-album-card";
@@ -42,7 +43,7 @@ export default async function LibraryItemPage({
 
   const context = getServerContext();
   const userId = await requireUserId(context);
-  const item = await getLibraryItemForUser(
+  const stored = await getLibraryItemForUser(
     context.database.core,
     context.database.scan,
     { userId, itemId },
@@ -52,6 +53,8 @@ export default async function LibraryItemPage({
     }
     throw error;
   });
+  // The official cover and Spotify page come from the cache every user shares.
+  const [item = stored] = await withOfficialMatches(context, userId, [stored]);
 
   const { release } = item;
   const wishlist = item.list === "wishlist";
@@ -70,6 +73,7 @@ export default async function LibraryItemPage({
 
       <LibraryItemDiscoveryProvider
         catalogReference={release.catalogReference}
+        officialAlbumId={item.officialAlbumId ?? null}
         officialMatch={item.officialMatch ?? null}
       >
         <div className="library-item-layout">
@@ -100,6 +104,13 @@ export default async function LibraryItemPage({
               <Icon name={wishlist ? "heart" : "collection"} size={14} />
               {wishlist ? "On your wishlist" : "In your collection"}
             </span>
+            {item.albumId ? (
+              <Link className="text-button" href={`/albums/${item.albumId}`}>
+                {item.officialAlbumId
+                  ? "Official album page"
+                  : "Album page (custom entry)"}
+              </Link>
+            ) : null}
             {item.confirmedFromScanId ? (
               <Link
                 className="text-button"

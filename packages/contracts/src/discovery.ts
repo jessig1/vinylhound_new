@@ -111,6 +111,43 @@ export const DiscoveryAlbumDetailResponseSchema = z
   .object({ album: DiscoveryAlbumDetailSchema })
   .strict();
 
+/** Albums one summaries request may ask about (a library page is at most 100). */
+export const MAX_ALBUM_SUMMARY_IDS = 100;
+
+/**
+ * Summaries for many albums at once, answered from the shared cache where it
+ * can and by a bounded number of provider fetches where it cannot. Every ID
+ * asked about lands in exactly one list: `albums` (found), `missingIds` (the
+ * provider says there is no such album) or `pendingIds` (not fetched this
+ * time — over the fetch budget, or the provider failed — so ask again later).
+ */
+export const DiscoveryAlbumSummariesResponseSchema = z
+  .object({
+    albums: z.array(DiscoveryAlbumSchema).max(MAX_ALBUM_SUMMARY_IDS),
+    pendingIds: z.array(DiscoveryIdSchema).max(MAX_ALBUM_SUMMARY_IDS),
+    missingIds: z.array(DiscoveryIdSchema).max(MAX_ALBUM_SUMMARY_IDS),
+  })
+  .strict();
+
+export const DiscoveryAlbumSummariesQuerySchema = z
+  .object({
+    /** Comma-separated Spotify album IDs. */
+    ids: z
+      .string()
+      .transform((value) => [
+        ...new Set(
+          value
+            .split(",")
+            .map((id) => id.trim())
+            .filter(Boolean),
+        ),
+      ])
+      .pipe(z.array(DiscoveryIdSchema).min(1).max(MAX_ALBUM_SUMMARY_IDS)),
+    /** Most albums to fetch from the provider for this call; the rest are pending. */
+    maxFetches: z.coerce.number().int().min(0).max(40).default(20),
+  })
+  .strict();
+
 export const DiscoverySearchQuerySchema = z
   .object({
     q: z.string().trim().min(1).max(200),
@@ -137,5 +174,11 @@ export type DiscoveryArtistDetailResponse = z.infer<
 >;
 export type DiscoveryAlbumDetailResponse = z.infer<
   typeof DiscoveryAlbumDetailResponseSchema
+>;
+export type DiscoveryAlbumSummariesResponse = z.infer<
+  typeof DiscoveryAlbumSummariesResponseSchema
+>;
+export type DiscoveryAlbumSummariesQuery = z.infer<
+  typeof DiscoveryAlbumSummariesQuerySchema
 >;
 export type DiscoverySearchQuery = z.infer<typeof DiscoverySearchQuerySchema>;

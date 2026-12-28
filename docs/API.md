@@ -384,25 +384,37 @@ recently favorited first under `sort=recent`, with the same `q`/`sort`/
 Removing a record removes its favorite with it; nothing can be favorited
 that is not saved.
 
-**Official artwork** (ADR-0036). Every item also carries `officialMatch`
+**Official artwork** (ADR-0036, shared by ADR-0037). The Spotify link belongs to
+the shared album, not the item. Every item carries `albumId` (the shared album
+row) and `officialAlbumId` (the verified Spotify album ID, or `null` for a
+custom entry or when the user hid the link). `officialMatch`
 (`{ provider: "spotify", albumId, coverUrl, sourceUrl, matchedAt }` or `null`)
-and `officialMatchCheckedAt` (`null` until a lookup has run, or the user
-cleared the match). Clients show `officialMatch.coverUrl` when present and fall
-back to `coverImage`. Both fields are optional on the wire so responses from
-before they existed still parse.
+is read from a short-lived cache shared by every user, never stored, so it is
+`null` while the cache is cold or Spotify is unreachable even when
+`officialAlbumId` is set; `matchedAt` is when the cache entry was filled.
+`officialMatchCheckedAt` means "nothing more to ask": set when the user hid the
+link, when someone's lookup recently found nothing for the album, or when the
+cover is present, and `null` when a lookup is due. Clients show
+`officialMatch.coverUrl` when present and fall back to `coverImage`. All four
+fields are optional on the wire so responses from before they existed still
+parse. Page renders read the cache only; `POST /library/official-matches`
+fills it.
 
 `POST /library/official-matches` takes `{ itemIds }` (1-12 records) and looks
-up the official album for the ones the caller owns that are still unchecked,
-a few at a time. The response is `{ items, discoveryAvailable }`: the records
+up the official album for the ones the caller owns whose album has no link and
+no recent lookup, plus cold covers of linked albums, a few at a time. A lookup
+links the album for every user, so a second user saving the same album makes no
+provider search. The response is `{ items, discoveryAvailable }`: the records
 it looked at, as they now read. A deployment with no discovery provider
 answers `200` with `discoveryAvailable: false` and checks nothing. A provider
 failure leaves the record unchecked and ends the request early; it is not an
 error to the caller. Repeating the request is harmless.
 
 `POST /library/{itemId}/official-match` runs the lookup now, regardless of what
-was decided before, and returns the item (`503` without discovery, `502
-official_match_unavailable` when the provider fails). `DELETE` on the same path
-clears the match and marks the record checked so it is not matched again.
+was decided before (including a recent "found nothing"), and returns the item
+(`503` without discovery, `502 official_match_unavailable` when the provider
+fails). `DELETE` on the same path hides the official album from that user's
+record only, and `POST` brings it back; the shared link is untouched.
 Neither the lookup nor a clear changes `updatedAt`, so the `recent` order is
 unaffected. No request body carries a cover URL: the server writes it from the
 provider's own response.
@@ -511,7 +523,10 @@ format, packaging, release status — are absent rather than guessed.
 
 The adapter mints and caches a client-credentials token (refreshed a minute
 before expiry, and once more if a cached token is rejected mid-request),
-caches normalized responses for an hour, and collapses an artist's repeated
+caches normalized responses in a bounded in-process cache shared by every
+user (search and artists for an hour, albums for 6 hours, a 404 for 5
+minutes; concurrent identical requests share one upstream call; nothing is
+served stale; ADR-0037), and collapses an artist's repeated
 per-market albums into one discography entry. Errors map to
 `discovery_rate_limit` (429), `discovery_not_found` (404),
 `discovery_not_configured` (503), and `discovery_provider_unavailable` /
@@ -527,6 +542,14 @@ rather than a bad request, and the client is told exactly that.
 `SPOTIFY_CLIENT_SECRET` unset, all three routes answer `503
 discovery_not_configured` and `/discover` explains that the feature is not set
 up. Scanning, review, confirmation and the library are unaffected.
+
+The discovery service also answers `GET /internal/v1/discovery/albums?ids=a,b&maxFetches=n`
+(1-100 IDs, `maxFetches` 0-40, default 20) with `{ albums, pendingIds, missingIds }`:
+summaries without track listings for cache hits plus up to `maxFetches`
+fresh fetches (batched 20 per Spotify call), `pendingIds` it chose not to fetch
+or could not because of rate limiting, and `missingIds` Spotify does not know.
+It is internal (signed caller token) and exists so a grid of saved records never
+makes one request per record; it is not a browser endpoint.
 
 Saving a discovered album uses `POST /library`. Its catalog reference carries
 `provider: "spotify"` and `releaseId: null` — Spotify identifies an album

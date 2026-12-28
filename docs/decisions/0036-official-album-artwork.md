@@ -1,6 +1,6 @@
 # ADR-0036: Official album artwork for saved records; the user's photos stay on the record's profile
 
-- Status: accepted (maintainer, 2026-12-18)
+- Status: accepted (maintainer, 2026-12-18). Amended by [ADR-0037](0037-shared-official-albums.md): the match moves from the library item to the shared album, and Spotify content is cached rather than stored (decisions 1, 4, 5 and 7 below read as ADR-0037 describes).
 - Date: 2026-12-18
 - Amends: [ADR-0019](0019-spotify-discovery-provider.md)
 

@@ -80,4 +80,20 @@ describe("createBoundedCache", () => {
     expect(cache.get("b")).toBeUndefined();
     expect(cache.get("c")).toBe("value-c");
   });
+
+  it("lets one entry carry its own TTL instead of the cache default", () => {
+    let clock = 0;
+    const cache = createBoundedCache<string>({
+      maxEntries: 5,
+      ttlMs: 10_000,
+      now: () => clock,
+    });
+
+    cache.set("short", "value-short", 1_000);
+    cache.set("default", "value-default");
+    clock = 1_000;
+
+    expect(cache.get("short")).toBeUndefined();
+    expect(cache.get("default")).toBe("value-default");
+  });
 });

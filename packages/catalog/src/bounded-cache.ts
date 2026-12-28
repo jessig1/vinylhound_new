@@ -6,7 +6,8 @@ export interface BoundedCacheOptions {
 
 export interface BoundedCache<T> {
   get(key: string): T | undefined;
-  set(key: string, value: T): void;
+  /** `ttlMs` overrides the cache default for this one entry. */
+  set(key: string, value: T, ttlMs?: number): void;
 }
 
 /**
@@ -36,9 +37,9 @@ export function createBoundedCache<T>(
       entries.set(key, entry);
       return entry.value;
     },
-    set(key, value) {
+    set(key, value, entryTtlMs) {
       entries.delete(key);
-      entries.set(key, { expiresAt: now() + ttlMs, value });
+      entries.set(key, { expiresAt: now() + (entryTtlMs ?? ttlMs), value });
       while (entries.size > maxEntries) {
         const oldest = entries.keys().next().value;
         if (oldest === undefined) break;

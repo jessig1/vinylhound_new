@@ -12,6 +12,7 @@ import {
 import { requireUserId } from "@/server/auth";
 import { getServerContext } from "@/server/context";
 import { jsonResponse, parseJson, parseUuid, withRoute } from "@/server/http";
+import { withPlaylistOfficialMatches } from "@/server/official-match";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -31,7 +32,9 @@ export const GET = withRoute(
       { userId, playlistId },
     );
     const response = jsonResponse(
-      GetPlaylistResponseSchema.parse({ playlist }),
+      GetPlaylistResponseSchema.parse({
+        playlist: await withPlaylistOfficialMatches(context, userId, playlist),
+      }),
       200,
       requestId,
     );
@@ -60,7 +63,9 @@ export const PATCH = withRoute(
       { userId, playlistId, update },
     );
     const response = jsonResponse(
-      GetPlaylistResponseSchema.parse({ playlist }),
+      GetPlaylistResponseSchema.parse({
+        playlist: await withPlaylistOfficialMatches(context, userId, playlist),
+      }),
       200,
       requestId,
     );

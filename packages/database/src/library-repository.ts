@@ -25,11 +25,14 @@ import {
   type LibraryCopy,
   type LibraryList,
   type LibrarySort,
-  type OfficialMatch,
   type UpdateLibraryCopy,
   type UpdateLibraryItem,
 } from "@vinylhound/contracts";
-import { resolveCopyAddition, resolveFavoritedAt } from "@vinylhound/domain";
+import {
+  isOfficialLookupMemoFresh,
+  resolveCopyAddition,
+  resolveFavoritedAt,
+} from "@vinylhound/domain";
 
 import type {
   CoreDatabase,
@@ -187,6 +190,29 @@ export async function getLibraryItemsByIdForUser(
   });
   const items = await attachCopiesAndSerialize(db, scanDb, input.userId, rows);
   return new Map(items.map((item) => [item.id, item]));
+}
+
+/** Most records of one album a page lists: a handful of pressings at most. */
+const MAX_ALBUM_PAGE_ITEMS = 25;
+
+/**
+ * The user's own saved records on a shared album (the "Your copy" panel of the
+ * album page), across every name variant the page stands for. Only the signed-in
+ * user's rows are read, so one person's quantity, notes and scan are never part
+ * of what another person sees of the same album.
+ */
+export async function listLibraryItemsForAlbums(
+  db: Pick<CoreDatabase, "select">,
+  scanDb: Pick<ScanDatabase, "select">,
+  input: { userId: string; albumIds: readonly string[] },
+): Promise<LibraryItemResult[]> {
+  if (!input.albumIds.length) return [];
+  const rows = await selectLibraryItemRows(db, {
+    userId: input.userId,
+    albumIds: input.albumIds,
+    limit: MAX_ALBUM_PAGE_ITEMS,
+  });
+  return attachCopiesAndSerialize(db, scanDb, input.userId, rows);
 }
 
 export async function getLibraryItemForUser(
@@ -393,47 +419,81 @@ export async function updateLibraryItem(
 }
 
 /**
- * Records the outcome of an official-match lookup for one saved record: the
- * match, or null when nothing was found or the user cleared it. Either way
- * the record is marked checked, so it is not looked up again.
+ * Links a shared album to the Spotify album a server-side lookup verified it
+ * to be (ADR-0037), and returns the Spotify album ID the album is linked to
+ * afterwards.
  *
- * `if_unchecked` is for the automatic lookup: it only writes while the record
- * is still unchecked, so a lookup that was in flight when the user cleared the
- * match cannot put it back. `always` is the user's own action (clear, or
- * "look again") and overrides whatever is there.
+ * It writes only while the album has no link. Two users' lookups that race
+ * therefore agree on whichever landed first, and a later lookup can never swap
+ * a link that every user of the album is already seeing. Callers must only pass
+ * an ID their own lookup verified by name, never one a client sent: this row is
+ * shared, so a wrong value here is wrong for everybody.
  *
- * `updated_at` is left alone on purpose. It is the "recent" sort key and
- * cursor, and attaching provider data is not an edit the user made: bumping
- * it would reshuffle their collection every time a record was matched.
+ * Neither this nor {@link recordOfficialLookupMiss} touches any library item,
+ * so `updated_at` (the "recent" sort key and cursor) is not disturbed:
+ * attaching provider data is not an edit the user made.
  */
-export async function setLibraryItemOfficialMatch(
+export async function linkAlbumToSpotifyAlbum(
+  db: Pick<CoreDatabase, "update" | "select">,
+  input: { albumId: string; spotifyAlbumId: string },
+): Promise<string> {
+  const [linked] = await db
+    .update(albums)
+    .set({
+      spotifyAlbumId: input.spotifyAlbumId,
+      officialCheckedAt: new Date(),
+    })
+    .where(and(eq(albums.id, input.albumId), isNull(albums.spotifyAlbumId)))
+    .returning({ spotifyAlbumId: albums.spotifyAlbumId });
+  if (linked?.spotifyAlbumId) return linked.spotifyAlbumId;
+
+  const [current] = await db
+    .select({ spotifyAlbumId: albums.spotifyAlbumId })
+    .from(albums)
+    .where(eq(albums.id, input.albumId));
+  if (!current?.spotifyAlbumId) {
+    throw new DatabaseCommandError("not_found", "Album not found.");
+  }
+  return current.spotifyAlbumId;
+}
+
+/**
+ * Remembers, for every user, that a lookup found nothing for an unlinked
+ * album, so the next page view of any of its records does not repeat it until
+ * the memo ages out (`OFFICIAL_LOOKUP_MEMO_MS`). A linked album is left alone.
+ */
+export async function recordOfficialLookupMiss(
+  db: Pick<CoreDatabase, "update">,
+  input: { albumId: string },
+): Promise<void> {
+  await db
+    .update(albums)
+    .set({ officialCheckedAt: new Date() })
+    .where(and(eq(albums.id, input.albumId), isNull(albums.spotifyAlbumId)));
+}
+
+/**
+ * Hides (or restores) the official album for one user's record: the user's
+ * last word on a wrong match (ADR-0036 rule 5), kept per user because the link
+ * itself is shared. An unlinked record reads as a custom entry to its owner
+ * and to nobody else.
+ */
+export async function setLibraryItemOfficialUnlinked(
   db: CoreDatabase,
   scanDb: ScanDatabase,
-  input: {
-    userId: string;
-    itemId: string;
-    match: OfficialMatch | null;
-    mode: "if_unchecked" | "always";
-  },
+  input: { userId: string; itemId: string; unlinked: boolean },
 ): Promise<LibraryItemResult> {
   await db
     .update(libraryItems)
-    .set({
-      officialMatch: input.match,
-      officialMatchCheckedAt: new Date(),
-    })
+    .set({ officialUnlinkedAt: input.unlinked ? new Date() : null })
     .where(
       and(
         eq(libraryItems.id, input.itemId),
         eq(libraryItems.userId, input.userId),
-        input.mode === "if_unchecked"
-          ? isNull(libraryItems.officialMatchCheckedAt)
-          : undefined,
       ),
     );
-  // Read back rather than trusting the update: it also covers "not yours /
-  // not found" (a not_found error) and the `if_unchecked` race (the current
-  // state, whoever wrote it).
+  // Read back rather than trusting the update: it also covers "not yours / not
+  // found", which surfaces as a not_found error.
   return getLibraryItemForUser(db, scanDb, {
     userId: input.userId,
     itemId: input.itemId,
@@ -729,6 +789,8 @@ async function selectLibraryItemRows(
     list?: LibraryList;
     itemId?: string;
     itemIds?: readonly string[];
+    /** Only records whose album is one of these (the shared album page). */
+    albumIds?: readonly string[];
     favoritesOnly?: boolean;
     query?: string;
     orderBy?: SQL[];
@@ -744,8 +806,12 @@ async function selectLibraryItemRows(
       notes: libraryItems.notes,
       confirmedFromScanId: libraryItems.confirmedFromScanId,
       favoritedAt: libraryItems.favoritedAt,
-      officialMatch: libraryItems.officialMatch,
-      officialMatchCheckedAt: libraryItems.officialMatchCheckedAt,
+      officialUnlinkedAt: libraryItems.officialUnlinkedAt,
+      // The shared album's own state: the verified Spotify link and when a
+      // lookup last ran on it (ADR-0037).
+      albumId: albums.id,
+      spotifyAlbumId: albums.spotifyAlbumId,
+      albumOfficialCheckedAt: albums.officialCheckedAt,
       createdAt: libraryItems.createdAt,
       updatedAt: libraryItems.updatedAt,
       // Sort keys as the database orders them, so a cursor built from the
@@ -781,6 +847,7 @@ async function selectLibraryItemRows(
         input.itemIds
           ? inArray(libraryItems.id, [...input.itemIds])
           : undefined,
+        input.albumIds ? inArray(albums.id, [...input.albumIds]) : undefined,
         input.favoritesOnly ? isNotNull(libraryItems.favoritedAt) : undefined,
         searchCondition(input.query),
         input.after,
@@ -825,6 +892,7 @@ async function attachCopiesAndSerialize(
     rows.map((row) => row.confirmedFromScanId),
   );
 
+  const now = new Date();
   return rows.map((row) => {
     const reviewed = row.confirmedRelease;
     const catalogReference = reviewed?.catalogReference ?? null;
@@ -854,15 +922,47 @@ async function attachCopiesAndSerialize(
       coverImage: row.confirmedFromScanId
         ? (coverByScanId.get(row.confirmedFromScanId) ?? null)
         : null,
-      officialMatch: row.officialMatch ?? null,
-      officialMatchCheckedAt: row.officialMatchCheckedAt
-        ? row.officialMatchCheckedAt.toISOString()
-        : null,
+      albumId: row.albumId,
+      ...officialAlbumState(row, now),
       favoritedAt: row.favoritedAt ? row.favoritedAt.toISOString() : null,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
     };
   });
+}
+
+/**
+ * What a record reports about its official album (ADR-0037), from the shared
+ * album's state and this user's own choice.
+ *
+ * - The user hid it: no link, and "checked" (a date), so no page asks again.
+ * - A link: `officialAlbumId` set. `officialMatchCheckedAt` stays null here
+ *   because whether the cover is warm is the cache's to say; the web layer
+ *   fills `officialMatch` and the date when it is.
+ * - No link, but someone looked recently: a date, so nobody repeats the lookup
+ *   until the memo ages out. No link and no recent lookup: null, a lookup is due.
+ *
+ * `officialMatch` is left null: the repository never holds provider content.
+ */
+function officialAlbumState(
+  row: Pick<
+    LibraryRow,
+    "officialUnlinkedAt" | "spotifyAlbumId" | "albumOfficialCheckedAt"
+  >,
+  now: Date,
+) {
+  const officialAlbumId = row.officialUnlinkedAt ? null : row.spotifyAlbumId;
+  const checkedAt =
+    row.officialUnlinkedAt ??
+    (officialAlbumId === null &&
+    isOfficialLookupMemoFresh(row.albumOfficialCheckedAt, now)
+      ? row.albumOfficialCheckedAt
+      : null);
+  return {
+    officialAlbumId,
+    officialMatch: null,
+    officialMatchCheckedAt: checkedAt ? checkedAt.toISOString() : null,
+  };
 }
 
 /**

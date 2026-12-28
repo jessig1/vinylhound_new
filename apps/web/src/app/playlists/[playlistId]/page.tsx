@@ -5,6 +5,7 @@ import { DatabaseCommandError, getPlaylistForUser } from "@vinylhound/database";
 
 import { requireUserId } from "@/server/auth";
 import { getServerContext } from "@/server/context";
+import { withPlaylistOfficialMatches } from "@/server/official-match";
 
 import { Icon } from "../../ui";
 
@@ -42,7 +43,9 @@ export default async function PlaylistPage({
         <Icon name="arrowLeft" size={17} />
         Back to playlists
       </Link>
-      <PlaylistEditor playlist={playlist} />
+      <PlaylistEditor
+        playlist={await withPlaylistOfficialMatches(context, userId, playlist)}
+      />
     </main>
   );
 }

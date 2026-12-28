@@ -296,12 +296,22 @@ export const LibraryItemResultSchema = z
     copies: z.array(LibraryCopySchema).max(MAX_LIBRARY_COPIES_PER_ITEM),
     confirmedFromScanId: z.string().uuid().nullable(),
     coverImage: LibraryCoverImageSchema.nullable(),
-    // The official match for this record and when it was last looked for. A
-    // null `officialMatchCheckedAt` means no lookup has run yet; a lookup that
-    // found nothing (or that the user cleared) leaves `officialMatch` null with
-    // a date, so it is not repeated. Both are plain optional so a response
-    // frozen before they existed still round-trips (ADR-0022).
+    // The shared album this record sits on, and the key of its album page. The
+    // same for every user who has the album (ADR-0037). Plain optional so a
+    // response frozen before it existed still round-trips (ADR-0022).
+    albumId: z.string().uuid().optional(),
+    // The Spotify album this record is linked to, verified by the server, or
+    // null for a custom entry (never matched, or the user unlinked it). The
+    // link is shared; the cover and facts behind it are read from the cache.
+    officialAlbumId: DiscoveryIdSchema.nullable().optional(),
+    // The official match for this record, hydrated from the shared cache when
+    // the response is built: the cover and page of `officialAlbumId`. Null while
+    // the cache is cold or the record is a custom entry.
     officialMatch: OfficialMatchSchema.nullable().optional(),
+    // Whether anything more is worth asking about this record. Null means a
+    // lookup (or a cache fill) is still due; a date means there is nothing more
+    // to ask for now, whether or not a match was found, so a page does not ask
+    // again. Plain optional for the same reason as above.
     officialMatchCheckedAt: z.string().datetime().nullable().optional(),
     // When the user marked this record a favorite; null when they have not.
     // A favorite belongs to the saved relationship, whichever list it is in,

@@ -24,35 +24,48 @@ Read linked history only when relevant.
   tracked in [#51](https://github.com/jessig1/vinylhound_new/issues/51), then
   D02's consented corpus and labels via [the baseline guide](CAPTURE_BASELINE_D02.md).
 
-## Uncommitted work in the shared checkout (not on a branch or PR)
+## Committed and uncommitted work in the shared checkout
 
-- `/scan` is camera-only (auto-starting; file upload shown only when the camera
-  is unavailable) with inline Approve/Reject results polled from the batch
-  endpoint; stale restored sessions resume per record. Scan rows now open
-  `/scans/<id>`, and a saved scan opens its library album. Also uncommitted: a
-  worker sweep that fails scans stuck queued/processing (`STALE_SCAN_REAP_*`
-  settings) plus repository support, and a library discovery panel.
-- Official artwork ([ADR-0036](decisions/0036-official-album-artwork.md)):
-  saved records get a Spotify album match (cover, source, time) in
-  `library_items.official_match` (migration 027, applied to the dev database).
-  Grids, the dashboard and the profile show the official cover and fall back to
-  the user's photo; the profile lists every photo under "Your photos" and can
-  clear a match or look again. Matching is lazy (`POST /library/official-matches`,
-  a few records per page view), exact-by-ID for Spotify saves and artist+title
-  agreement otherwise, so a garbled scan title keeps the photo. Dry run on the
-  five scanned albums matched four. Not built: choosing a specific album by hand.
-- Verified 2026-12-18 (Claude): root typecheck, Prettier and ESLint on touched
-  files, 593 unit tests, `check:contracts`, all 91 database integration tests
-  (isolated database), and desktop-chromium e2e for `scan-flow`, `live-camera`,
-  `library-copies`, `library-pagination`, `discover` and the new `official-art`.
-  Failing before this work and not touched by it: the `accessibility` dashboard
-  test (`aria-expanded` on the dashboard search input) and both `saved-music`
-  tests (favorite and playlist controls were hidden from the record page). Not
-  run: worker integration, other browser profiles, responsive/device checks, a
-  review of the worker/library-discovery changes.
-- Next: review and commit this set (the maintainer owns commits). Open question:
-  a saved scan can be marked wrong only before leaving its success card or from
-  the batch review, so the mark cannot be undone from `/scans/<id>` any more.
+- Committed in `12311a6` (fix scan workflow): camera-only `/scan` with inline
+  Approve/Reject, scan rows opening `/scans/<id>`, the stale-scan reaper, the
+  library discovery panel, and per-record official artwork
+  ([ADR-0036](decisions/0036-official-album-artwork.md), migration 027).
+  Earlier notes that called these uncommitted were stale. Open: a saved scan can
+  be marked wrong only before leaving its success card or from the batch review,
+  so the mark cannot be undone from `/scans/<id>` any more.
+- **Uncommitted (Claude, 2026-12-18): shared official albums**
+  ([ADR-0037](decisions/0037-shared-official-albums.md), migration 028). A
+  record's Spotify link now lives on the shared `albums` row
+  (`spotify_album_id`, `official_checked_at`; ID only), so a second user
+  saving a known album makes no provider call. `library_items.official_unlinked_at`
+  is the per-user hide. Cover, tracklist and label are never stored: the
+  discovery layer's shared cache (6 h, 2000 entries, single-flight) serves them
+  by ID, with a new internal `GET /internal/v1/discovery/albums?ids=` batch
+  route. Pages hydrate `officialMatch` at read time (cache-only), the client
+  resolver fills cold entries. New `/albums/{albumId}` page: official album or
+  "Custom entry", recorded pressings, and a viewer-only "Your copy" panel;
+  name variants of one Spotify album redirect to the oldest row;
+  `/library/{id}` links to it. Contract fields `albumId`/`officialAlbumId`
+  are additive (new fixture). The old `official_match*` columns are unused.
+- **Apply migration 028 to the dev database** (`npm run db:migrate`) before
+  running the dev server; it was applied only to throwaway and e2e databases.
+  Its backfill nulls `official_match`, which the down migration cannot restore.
+- Verified 2026-12-18 (Claude): root typecheck, Prettier and ESLint on every
+  touched file, `check:docs`, `check:contracts`, 644 unit tests, all 101
+  database integration tests on a throwaway database (twice; dropped), a manual
+  run of migration 028 up/down/up against seeded legacy data (agreeing users
+  link, conflicts and malformed IDs do not, a cleared match becomes unlinked), and
+  desktop-chromium e2e for `album-page`, `official-art`, `library-copies`,
+  `library-pagination`, `discover`, `scan-flow`, `live-camera`. The cover tests
+  read real Spotify and skip without credentials. Failing before this work and not
+  touched by it: the `accessibility` dashboard test and both `saved-music` tests.
+  Not run: worker integration, other browser profiles, device checks, a
+  second-user e2e (covered by integration and unit tests).
+- Next: maintainer review and commit. Migration 029 drops `official_match*`
+  once no running version reads them. Open risks: whether a cache shared
+  between end users fits Spotify's "temporary caching" terms and its non-commercial
+  rule (Developer Policy effective 2027-01-07); shared custom-entry text has no
+  moderation path; a wrong shared link has only the per-user unlink as a fix.
 
 ## Open gates
 

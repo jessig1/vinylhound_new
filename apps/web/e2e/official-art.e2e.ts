@@ -16,19 +16,35 @@ import { buildE2eEnv } from "./env";
  * record's official cover, its profile keeps the user's own photos, and a
  * cover that is wrong or will not load never leaves a blank card.
  *
- * Provider lookups are not exercised here (they need Spotify and are covered
- * by unit tests with a fake provider). A match is written straight into the
- * e2e database, so every page below renders it exactly as it would a match the
- * server found itself.
+ * The link between a saved record and its Spotify album lives on the shared
+ * album row (ADR-0037), so it is written straight into the e2e database here:
+ * the search that would find it is covered by unit tests with a fake provider.
+ * Rendering the cover is not: the server reads the linked album from the
+ * discovery layer by ID, so the tests that do need real Spotify credentials in
+ * .env and are skipped without them. Only the cover image itself is stubbed in
+ * the browser.
  */
 
 const COVER_HOST = "https://i.scdn.co";
+// A stable, long-lived album. Its real cover URL is whatever Spotify answers,
+// so assertions match the image host rather than one path.
 const ALBUM_ID = "4sb0eMpDn3upAFfyi4q2rw";
 const COVER_URL = `${COVER_HOST}/image/official-art-e2e`;
+const SPOTIFY_COVER = new RegExp(`^${COVER_HOST}/`);
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
   "base64",
 );
+
+function spotifyConfigured() {
+  buildE2eEnv(); // loads .env into process.env, as the web server will see it
+  return Boolean(
+    process.env.SPOTIFY_CLIENT_ID && process.env.SPOTIFY_CLIENT_SECRET,
+  );
+}
+
+const NEEDS_SPOTIFY =
+  "Needs SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET in .env: the server reads the linked album from Spotify.";
 
 function officialMatch() {
   return {
@@ -40,15 +56,47 @@ function officialMatch() {
   };
 }
 
-async function seedOfficialMatch(itemId: string) {
+/**
+ * Links the record's shared album to the Spotify album, as a lookup would, and
+ * returns the album's ID. The album row is shared by everyone, so a test that
+ * links an album other specs also use must undo it with `unlinkAlbum`.
+ */
+async function seedOfficialAlbum(itemId: string) {
+  const client = new Client({ connectionString: buildE2eEnv().DATABASE_URL });
+  await client.connect();
+  try {
+    const result = await client.query(
+      `update core.albums
+          set spotify_album_id = $2, official_checked_at = now()
+        where id = (
+          select release.album_id
+            from core.library_items item
+            join core.releases release on release.id = item.release_id
+           where item.id = $1
+        )`,
+      [itemId, ALBUM_ID],
+    );
+    expect(result.rowCount).toBe(1);
+  } finally {
+    await client.end();
+  }
+}
+
+/** Puts a shared album back to "never looked up", for specs that run after. */
+async function unlinkAlbum(itemId: string) {
   const client = new Client({ connectionString: buildE2eEnv().DATABASE_URL });
   await client.connect();
   try {
     await client.query(
-      `update core.library_items
-         set official_match = $2::jsonb, official_match_checked_at = now()
-       where id = $1`,
-      [itemId, JSON.stringify(officialMatch())],
+      `update core.albums
+          set spotify_album_id = null, official_checked_at = null
+        where id = (
+          select release.album_id
+            from core.library_items item
+            join core.releases release on release.id = item.release_id
+           where item.id = $1
+        )`,
+      [itemId],
     );
   } finally {
     await client.end();
@@ -81,12 +129,16 @@ async function placeRecord(page: Page, title: string) {
   return body.libraryItem.id;
 }
 
+/** Answers every cover request itself, and counts how many were made. */
 async function serveCover(page: Page, status = 200) {
-  await page.route(`${COVER_HOST}/**`, (route) =>
-    status === 200
+  const requests = { count: 0 };
+  await page.route(`${COVER_HOST}/**`, (route) => {
+    requests.count += 1;
+    return status === 200
       ? route.fulfill({ status, contentType: "image/png", body: PNG })
-      : route.fulfill({ status }),
-  );
+      : route.fulfill({ status });
+  });
+  return requests;
 }
 
 function uniqueTitle() {
@@ -100,24 +152,27 @@ function gridCard(page: Page, title: string) {
 test("shows the official cover in the grid, dashboard and profile, and lets the user drop it", async ({
   page,
 }) => {
+  test.skip(!spotifyConfigured(), NEEDS_SPOTIFY);
   await serveCover(page);
   const title = uniqueTitle();
   const itemId = await placeRecord(page, title);
-  await seedOfficialMatch(itemId);
+  await seedOfficialAlbum(itemId);
 
+  // The first page to ask fills the shared cache; the pages after it read it.
   await page.goto(`/collection?q=${encodeURIComponent(title)}`);
-  await expect(
-    gridCard(page, title).locator(`img[src="${COVER_URL}"]`),
-  ).toBeVisible();
+  await expect(gridCard(page, title).locator("img").first()).toHaveAttribute(
+    "src",
+    SPOTIFY_COVER,
+  );
 
   await page.goto("/dashboard");
   await expect(
     page.locator(`a.album-card[href="/library/${itemId}"] img`),
-  ).toHaveAttribute("src", COVER_URL);
+  ).toHaveAttribute("src", SPOTIFY_COVER);
 
   await page.goto(`/library/${itemId}`);
   const hero = page.locator(".library-item-cover img.album-art__photo");
-  await expect(hero).toHaveAttribute("src", COVER_URL);
+  await expect(hero).toHaveAttribute("src", SPOTIFY_COVER);
   await expect(page.getByText("Official cover from")).toBeVisible();
   await expect(page.getByRole("link", { name: "Spotify" })).toHaveAttribute(
     "href",
@@ -147,14 +202,17 @@ test("shows the official cover in the grid, dashboard and profile, and lets the 
 test("an official cover that fails to load leaves the placeholder, not a broken image", async ({
   page,
 }) => {
-  await serveCover(page, 404);
+  test.skip(!spotifyConfigured(), NEEDS_SPOTIFY);
+  const covers = await serveCover(page, 404);
   const title = uniqueTitle();
   const itemId = await placeRecord(page, title);
-  await seedOfficialMatch(itemId);
+  await seedOfficialAlbum(itemId);
 
   await page.goto(`/collection?q=${encodeURIComponent(title)}`);
   const card = gridCard(page, title);
   await expect(card).toBeVisible();
+  // The cover was tried (so the link did resolve) and gave way to the placeholder.
+  await expect.poll(() => covers.count).toBeGreaterThan(0);
   await expect(card.locator("img")).toHaveCount(0);
   await expect(card.getByRole("img", { name: /cover artwork/ })).toBeVisible();
 });
@@ -201,6 +259,7 @@ test("asks about records nobody has checked and swaps the cover in", async ({
 test("a scanned record shows the official cover and keeps the user's photo on its profile", async ({
   page,
 }) => {
+  test.skip(!spotifyConfigured(), NEEDS_SPOTIFY);
   await serveCover(page);
   await installLiveCameraStub(page, true);
   await page.goto("/scan");
@@ -227,27 +286,35 @@ test("a scanned record shows the official cover and keeps the user's photo on it
       return itemId;
     })
     .toBeTruthy();
-  await seedOfficialMatch(itemId!);
+  await seedOfficialAlbum(itemId!);
 
-  await page.goto(`/library/${itemId}`);
-  const hero = page.locator(".library-item-cover img.album-art__photo");
-  await expect(hero).toHaveAttribute("src", COVER_URL);
+  try {
+    await page.goto(`/library/${itemId}`);
+    const hero = page.locator(".library-item-cover img.album-art__photo");
+    await expect(hero).toHaveAttribute("src", SPOTIFY_COVER);
 
-  // The photo the user took is part of the profile, not replaced by the cover.
-  await expect(
-    page.getByRole("heading", { name: "Your photos" }),
-  ).toBeVisible();
-  const photos = page.locator(".library-item-photos img.album-art__photo");
-  await photos.first().scrollIntoViewIfNeeded();
-  await expect(photos).toHaveCount(1);
-  await expect(photos.first()).not.toHaveAttribute("src", COVER_URL);
+    // The photo the user took is part of the profile, not replaced by the cover.
+    await expect(
+      page.getByRole("heading", { name: "Your photos" }),
+    ).toBeVisible();
+    const photos = page.locator(".library-item-photos img.album-art__photo");
+    await photos.first().scrollIntoViewIfNeeded();
+    await expect(photos).toHaveCount(1);
+    await expect(photos.first()).not.toHaveAttribute("src", SPOTIFY_COVER);
 
-  // Dropping the official cover falls back to that same photo.
-  await page
-    .getByRole("button", { name: "Not this album? Use my photo" })
-    .click();
-  await expect(hero).toHaveAttribute("src", /^(?!https:\/\/i\.scdn\.co)/);
-  await expect(
-    page.getByText("No official cover found; your photo"),
-  ).toBeVisible();
+    // Dropping the official cover falls back to that same photo.
+    await page
+      .getByRole("button", { name: "Not this album? Use my photo" })
+      .click();
+    await expect(hero).toHaveAttribute("src", /^(?!https:\/\/i\.scdn\.co)/);
+    await expect(
+      page.getByText("No official cover found; your photo"),
+    ).toBeVisible();
+  } finally {
+    // The scan fixture always identifies the same album, and the album row is
+    // shared: leave neither the link nor the record behind for the specs that
+    // run after this one (they look for that album's single card by title).
+    await unlinkAlbum(itemId!);
+    await page.request.delete(`/api/v1/library/${itemId}`);
+  }
 });

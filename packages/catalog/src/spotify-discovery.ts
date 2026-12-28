@@ -16,9 +16,12 @@ import {
 import { createBoundedCache } from "./bounded-cache.ts";
 import {
   DiscoveryProviderError,
+  isDiscoveryProviderError,
+  type DiscoveryAlbumSummaries,
   type DiscoveryProvider,
   type DiscoverySearchInput,
   type GetDiscoveryAlbumInput,
+  type GetDiscoveryAlbumSummariesInput,
   type GetDiscoveryArtistInput,
 } from "./discovery-provider.ts";
 
@@ -129,13 +132,37 @@ const SpotifyTokenSchema = z
   })
   .passthrough();
 
+/** `GET /albums?ids=` answers at most this many albums per request. */
+const SPOTIFY_ALBUM_BATCH_SIZE = 20;
+
+const SpotifyAlbumBatchSchema = z
+  .object({ albums: z.array(SpotifyAlbumDetailSchema.nullable()) })
+  .passthrough();
+
+/**
+ * Stored in the cache for an album Spotify said does not exist, so a record
+ * that points at a removed album costs one request per few minutes rather than
+ * one per page view.
+ */
+const NOT_FOUND = Symbol("spotify-not-found");
+
 export interface SpotifyDiscoveryOptions {
   clientId: string;
   clientSecret: string;
   baseUrl?: string;
   accountsUrl?: string;
   fetch?: typeof fetch;
+  /** How long searches and artist pages are kept. Default one hour. */
   cacheTtlMs?: number;
+  /**
+   * How long an album (and so its cover and tracklist) is kept. Default six
+   * hours. Spotify's terms allow only temporary caching and ask for current
+   * data, so this is bounded rather than "until evicted"; Spotify itself sends
+   * `max-age=0`, which carries no usable freshness signal.
+   */
+  albumCacheTtlMs?: number;
+  /** How long "no such album" is remembered. Default five minutes. */
+  notFoundCacheTtlMs?: number;
   maxCacheEntries?: number;
   timeoutMs?: number;
   now?: () => number;
@@ -154,11 +181,18 @@ export function createSpotifyDiscovery(
   const now = options.now ?? Date.now;
   const timeoutMs = options.timeoutMs ?? 10_000;
   const cacheTtlMs = options.cacheTtlMs ?? 60 * 60 * 1_000;
+  const albumCacheTtlMs = options.albumCacheTtlMs ?? 6 * 60 * 60 * 1_000;
+  const notFoundCacheTtlMs = options.notFoundCacheTtlMs ?? 5 * 60 * 1_000;
+  // One cache for every caller of this process. In staging and production that
+  // process is `apps/discovery`, so it is shared by every user and every web
+  // replica; albums are the bulk of what the library asks for, hence 2000.
   const cache = createBoundedCache<unknown>({
-    maxEntries: options.maxCacheEntries ?? 500,
+    maxEntries: options.maxCacheEntries ?? 2_000,
     ttlMs: cacheTtlMs,
     now,
   });
+  // Concurrent callers asking for the same thing share one request.
+  const inflight = new Map<string, Promise<unknown>>();
 
   let token: { value: string; expiresAt: number } | null = null;
   // Concurrent requests that all find the token expired must not each mint a
@@ -304,16 +338,88 @@ export function createSpotifyDiscovery(
     }
   }
 
+  function notFoundError() {
+    return new DiscoveryProviderError(
+      "not_found",
+      false,
+      "That Spotify record does not exist.",
+    );
+  }
+
   async function cachedCall(
     cacheKey: string,
     path: string,
     params: URLSearchParams,
+    ttlMs: number = cacheTtlMs,
   ) {
     const cached = cache.get(cacheKey);
+    if (cached === NOT_FOUND) throw notFoundError();
     if (cached !== undefined) return cached;
-    const value = await callApi(path, params);
-    cache.set(cacheKey, value);
-    return value;
+
+    const pending = inflight.get(cacheKey);
+    if (pending) return pending;
+
+    const call = callApi(path, params)
+      .then((value) => {
+        cache.set(cacheKey, value, ttlMs);
+        return value;
+      })
+      .catch((error: unknown) => {
+        if (isDiscoveryProviderError(error) && error.category === "not_found") {
+          cache.set(cacheKey, NOT_FOUND, notFoundCacheTtlMs);
+        }
+        throw error;
+      })
+      .finally(() => {
+        inflight.delete(cacheKey);
+      });
+    inflight.set(cacheKey, call);
+    return call;
+  }
+
+  /** The cached raw album object, fetching it alone if nobody has yet. */
+  function albumPayload(id: string) {
+    return cachedCall(
+      `album:${id}`,
+      `/albums/${id}`,
+      new URLSearchParams(),
+      albumCacheTtlMs,
+    );
+  }
+
+  /**
+   * Fills the cache for up to {@link SPOTIFY_ALBUM_BATCH_SIZE} albums in one
+   * request. An ID Spotify has no album for comes back `null` and is
+   * remembered as missing; callers read the outcome back out of the cache.
+   */
+  async function fetchAlbumBatch(ids: string[]): Promise<void> {
+    const payload = await callApi(
+      "/albums",
+      new URLSearchParams({ ids: ids.join(",") }),
+    );
+    const parsed = SpotifyAlbumBatchSchema.safeParse(payload);
+    // The response is positional, so a count that does not match cannot be
+    // trusted to line up with the IDs asked for.
+    if (!parsed.success || parsed.data.albums.length !== ids.length) {
+      throw new DiscoveryProviderError(
+        "invalid_response",
+        false,
+        "Spotify returned an unexpected albums response.",
+      );
+    }
+    ids.forEach((id, index) => {
+      const album = parsed.data.albums[index];
+      if (album && album.id === id) {
+        cache.set(`album:${id}`, album, albumCacheTtlMs);
+      } else {
+        cache.set(`album:${id}`, NOT_FOUND, notFoundCacheTtlMs);
+      }
+    });
+  }
+
+  function summaryFromPayload(payload: unknown): DiscoveryAlbum | null {
+    const parsed = SpotifyAlbumSchema.safeParse(payload);
+    return parsed.success ? (toAlbum(parsed.data)[0] ?? null) : null;
   }
 
   async function getArtistAlbums(id: string): Promise<DiscoveryAlbum[]> {
@@ -425,11 +531,7 @@ export function createSpotifyDiscovery(
       albumId,
     }: GetDiscoveryAlbumInput): Promise<DiscoveryAlbumDetail> {
       const id = requireSpotifyId(albumId, "album");
-      const payload = await cachedCall(
-        `album:${id}`,
-        `/albums/${id}`,
-        new URLSearchParams(),
-      );
+      const payload = await albumPayload(id);
       const parsed = SpotifyAlbumDetailSchema.safeParse(payload);
       if (!parsed.success) {
         throw new DiscoveryProviderError(
@@ -475,6 +577,110 @@ export function createSpotifyDiscovery(
         );
       }
       return detail.data;
+    },
+
+    async getAlbumSummaries({
+      albumIds,
+      maxFetches,
+    }: GetDiscoveryAlbumSummariesInput): Promise<DiscoveryAlbumSummaries> {
+      const found = new Map<string, DiscoveryAlbum>();
+      const missing = new Set<string>();
+      const cold: string[] = [];
+
+      // Warm entries are free: they are answered from the cache every user
+      // shares and never count against the fetch budget.
+      for (const id of new Set(albumIds)) {
+        if (!SpotifyIdSchema.safeParse(id).success) {
+          missing.add(id);
+          continue;
+        }
+        const cached = cache.get(`album:${id}`);
+        if (cached === NOT_FOUND) {
+          missing.add(id);
+          continue;
+        }
+        const summary =
+          cached === undefined ? null : summaryFromPayload(cached);
+        if (summary) found.set(id, summary);
+        else cold.push(id);
+      }
+
+      const budget = Math.max(0, Math.floor(maxFetches));
+      const fetchNow = cold.slice(0, budget);
+      const pending = new Set(cold.slice(budget));
+
+      // Settles one ID from the cache after a fetch, or says why it cannot.
+      function settle(id: string) {
+        const cached = cache.get(`album:${id}`);
+        if (cached === NOT_FOUND) {
+          missing.add(id);
+          return;
+        }
+        const summary =
+          cached === undefined ? null : summaryFromPayload(cached);
+        // A payload that does not parse into an album is no more displayable
+        // than a missing one.
+        if (summary) found.set(id, summary);
+        else missing.add(id);
+      }
+
+      for (
+        let start = 0;
+        start < fetchNow.length;
+        start += SPOTIFY_ALBUM_BATCH_SIZE
+      ) {
+        const chunk = fetchNow.slice(start, start + SPOTIFY_ALBUM_BATCH_SIZE);
+        try {
+          await fetchAlbumBatch(chunk);
+          for (const id of chunk) settle(id);
+          continue;
+        } catch (error) {
+          if (isDiscoveryProviderError(error)) {
+            // Credentials are wrong for everything; surface it. A rate limit
+            // would fail every later request the same way, so stop asking.
+            if (error.category === "not_configured") throw error;
+            if (error.category === "rate_limit") {
+              for (const id of fetchNow.slice(start)) pending.add(id);
+              break;
+            }
+          }
+          // Anything else (the batch endpoint failing, an unexpected shape):
+          // fall back to one request per album so a single bad answer does
+          // not hide the whole page.
+        }
+
+        for (const id of chunk) {
+          try {
+            await albumPayload(id);
+            settle(id);
+          } catch (error) {
+            if (isDiscoveryProviderError(error)) {
+              if (error.category === "not_found") {
+                missing.add(id);
+                continue;
+              }
+              if (error.category === "not_configured") throw error;
+            }
+            // Down or limited: this one and the rest wait for a later call.
+            for (const rest of fetchNow.slice(start)) {
+              if (!found.has(rest) && !missing.has(rest)) pending.add(rest);
+            }
+            return finish();
+          }
+        }
+      }
+
+      return finish();
+
+      function finish(): DiscoveryAlbumSummaries {
+        return {
+          albums: [...found.values()],
+          pendingIds: [...pending].filter(
+            (id) => !found.has(id) && !missing.has(id),
+          ),
+          missingIds: [...missing],
+        };
+      }
     },
   };
 }

@@ -7,6 +7,7 @@ import { addPlaylistEntry } from "@vinylhound/database";
 import { requireUserId } from "@/server/auth";
 import { getServerContext } from "@/server/context";
 import { jsonResponse, parseJson, parseUuid, withRoute } from "@/server/http";
+import { withPlaylistOfficialMatches } from "@/server/official-match";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -39,7 +40,9 @@ export const POST = withRoute(
       },
     );
     const response = jsonResponse(
-      GetPlaylistResponseSchema.parse({ playlist }),
+      GetPlaylistResponseSchema.parse({
+        playlist: await withPlaylistOfficialMatches(context, userId, playlist),
+      }),
       created ? 201 : 200,
       requestId,
     );

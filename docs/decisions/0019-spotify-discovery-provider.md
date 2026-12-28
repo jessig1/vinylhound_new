@@ -1,6 +1,6 @@
 # ADR-0019: Spotify as the discovery provider, MusicBrainz as the catalog provider
 
-- Status: Accepted
+- Status: Accepted. Amended by [ADR-0036](0036-official-album-artwork.md) and [ADR-0037](0037-shared-official-albums.md) (album covers for saved records; shared, cache-only Spotify content).
 - Date: 2026-09-11
 - Supersedes: none
 - Amends: [ADR-0009](0009-musicbrainz-primary-catalog.md)

@@ -8,21 +8,21 @@ An `Album` is the artistic work (artist + title). A `Release` is a published edi
 
 ## Entities
 
-| Entity              | Purpose                                     | Important fields                                                             |
-| ------------------- | ------------------------------------------- | ---------------------------------------------------------------------------- |
-| User                | Owner/security boundary                     | id, created_at                                                               |
-| ScanBatch           | Groups a batch submission                   | id, user_id, source, counts, created_at                                      |
-| Scan                | One logical record identification           | id, batch_id?, user_id, status, idempotency_key                              |
-| ImageAsset          | One stored image and its integrity metadata | id, scan_id, object_key, MIME, bytes, checksum, view_type?                   |
-| ScanAttempt         | Append-only provider delivery/audit record  | scan_id, logical attempt, delivery, model, prompt, response ID, usage, error |
-| Candidate           | A normalized AI/catalog candidate           | artist, title, release facts, confidence, evidence, rank                     |
-| Album               | Canonical artistic work                     | id, normalized artist/title                                                  |
-| Release             | A particular edition when known             | id, album_id, year, label, catalog number, barcode, country                  |
-| Copy                | A physical owned copy                       | id, user_id, release_id, condition, location, notes, acquired_at             |
-| LibraryItem         | User intent for a release                   | user_id, release_id, list, notes, confirmed_from_scan_id, favorited_at       |
-| ConfirmationReceipt | Core inbox dedupe and completion delivery   | idempotency_key, payload, published_at                                       |
-| Playlist            | A user-owned ordered list of saved records  | id, user_id, name (unique per user, normalized)                              |
-| PlaylistEntry       | One saved record's place in a playlist      | playlist_id, library_item_id, position                                       |
+| Entity              | Purpose                                      | Important fields                                                             |
+| ------------------- | -------------------------------------------- | ---------------------------------------------------------------------------- |
+| User                | Owner/security boundary                      | id, created_at                                                               |
+| ScanBatch           | Groups a batch submission                    | id, user_id, source, counts, created_at                                      |
+| Scan                | One logical record identification            | id, batch_id?, user_id, status, idempotency_key                              |
+| ImageAsset          | One stored image and its integrity metadata  | id, scan_id, object_key, MIME, bytes, checksum, view_type?                   |
+| ScanAttempt         | Append-only provider delivery/audit record   | scan_id, logical attempt, delivery, model, prompt, response ID, usage, error |
+| Candidate           | A normalized AI/catalog candidate            | artist, title, release facts, confidence, evidence, rank                     |
+| Album               | Canonical artistic work, shared by all users | id, normalized artist/title, spotify_album_id?, official_checked_at?         |
+| Release             | A particular edition when known              | id, album_id, year, label, catalog number, barcode, country                  |
+| Copy                | A physical owned copy                        | id, user_id, release_id, condition, location, notes, acquired_at             |
+| LibraryItem         | User intent for a release                    | user_id, release_id, list, notes, confirmed_from_scan_id, favorited_at       |
+| ConfirmationReceipt | Core inbox dedupe and completion delivery    | idempotency_key, payload, published_at                                       |
+| Playlist            | A user-owned ordered list of saved records   | id, user_id, name (unique per user, normalized)                              |
+| PlaylistEntry       | One saved record's place in a playlist       | playlist_id, library_item_id, position                                       |
 
 ## Invariants
 
@@ -31,6 +31,14 @@ An `Album` is the artistic work (artist + title). A `Release` is a published edi
 - Provider confidence is advisory. Domain policy owns the review decision.
 - Candidates are immutable for a successful provider delivery. Queue retries append a delivery audit row under the same logical scan attempt; explicit user retries create a new logical attempt.
 - Only a user-confirmed candidate/correction may create a library item.
+- An album is a shared official album when `spotify_album_id` is set, and a
+  shared custom entry otherwise (ADR-0037). The ID is written only by the server
+  after a lookup whose artist and title agreed, and only while unset; Spotify
+  content itself is never stored, only read through a short-lived cache. Two
+  album rows may carry one Spotify ID; the oldest is canonical. A user can hide
+  the official album on their own record (`official_unlinked_at`) without
+  changing it for anyone else. Notes, photos, quantity and scan date are always
+  the user's own.
 - A user cannot have duplicate wishlist entries for the same release.
 - A collection library item may own multiple physical copies of its release;
   a wishlist item owns none.

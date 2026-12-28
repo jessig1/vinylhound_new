@@ -12,6 +12,7 @@ import {
 import { requireUserId } from "@/server/auth";
 import { getServerContext } from "@/server/context";
 import { HttpError, jsonResponse, parseJson, withRoute } from "@/server/http";
+import { withOfficialMatches } from "@/server/official-match";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -52,7 +53,10 @@ export const GET = withRoute("library.list", async (request, { requestId }) => {
     },
   );
   const response = jsonResponse(
-    GetLibraryResponseSchema.parse(result),
+    GetLibraryResponseSchema.parse({
+      ...result,
+      items: await withOfficialMatches(context, userId, result.items),
+    }),
     200,
     requestId,
   );

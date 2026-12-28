@@ -7,6 +7,7 @@ import { listFavoriteLibraryItemsForUser } from "@vinylhound/database";
 import { requireUserId } from "@/server/auth";
 import { getServerContext } from "@/server/context";
 import { HttpError, jsonResponse, withRoute } from "@/server/http";
+import { withOfficialMatches } from "@/server/official-match";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -48,7 +49,10 @@ export const GET = withRoute(
       },
     );
     const response = jsonResponse(
-      GetFavoritesResponseSchema.parse(result),
+      GetFavoritesResponseSchema.parse({
+        ...result,
+        items: await withOfficialMatches(context, userId, result.items),
+      }),
       200,
       requestId,
     );

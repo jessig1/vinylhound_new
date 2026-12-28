@@ -50,6 +50,18 @@ references, not database foreign keys. See
 - Provider output and user corrections remain auditable. AI confidence does not
   establish an edition or an ownership fact.
 
+## Shared official albums
+
+`core.albums` is global, so it is where records meet (ADR-0037). `spotify_album_id`
+links an album to the Spotify album a server-side lookup verified; `official_checked_at`
+shares a "looked, nothing found" answer for 30 days. Both are read by every
+user whose `library_items` sit on the album. The per-user part is only
+`library_items.official_unlinked_at`. Spotify content (cover, tracklist, label)
+is not stored: the discovery layer's bounded cache serves it by ID, so there
+is no persistent copy and nothing to migrate if the provider changes. The older
+`library_items.official_match` columns (migration 027) are unused after
+migration 028 and are dropped by a later one.
+
 ## Storage model
 
 Private image objects include the retained original, a bounded analysis JPEG,

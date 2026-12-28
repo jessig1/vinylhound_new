@@ -8,6 +8,7 @@ import { deleteLibraryItem, updateLibraryItem } from "@vinylhound/database";
 import { requireUserId } from "@/server/auth";
 import { getServerContext } from "@/server/context";
 import { jsonResponse, parseJson, parseUuid, withRoute } from "@/server/http";
+import { withOfficialMatches } from "@/server/official-match";
 
 export const runtime = "nodejs";
 
@@ -29,8 +30,11 @@ export const PATCH = withRoute(
       { userId, itemId, update },
     );
 
+    const [hydrated = result] = await withOfficialMatches(context, userId, [
+      result,
+    ]);
     const response = jsonResponse(
-      UpdateLibraryItemResponseSchema.parse(result),
+      UpdateLibraryItemResponseSchema.parse(hydrated),
       200,
       requestId,
     );

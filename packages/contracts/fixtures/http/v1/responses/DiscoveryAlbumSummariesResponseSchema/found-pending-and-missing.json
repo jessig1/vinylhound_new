@@ -1,0 +1,22 @@
+{
+  "frozenAt": "2026-12-18",
+  "origin": "Emitted by GET /internal/v1/discovery/albums?ids=… on the discovery service since 2026-12-18 (shared official albums): one album answered from the shared cache, one not fetched this time because it was over the request's fetch budget, one the provider has no record of.",
+  "value": {
+    "albums": [
+      {
+        "id": "1weenld61qoidwYuZ1GESA",
+        "title": "Kind of Blue",
+        "artist": "Miles Davis",
+        "artistIds": ["0kbYTNQb4Pb1rPbbaF0pT4"],
+        "albumType": "album",
+        "releaseDate": "1959-08-17",
+        "releaseYear": 1959,
+        "totalTracks": 5,
+        "coverUrl": "https://i.scdn.co/image/ab67616d0000b273example0000000000000000000",
+        "externalUrl": "https://open.spotify.com/album/1weenld61qoidwYuZ1GESA"
+      }
+    ],
+    "pendingIds": ["3pEUJ0xkJ8tYQxVnWJvWx8"],
+    "missingIds": ["dddddddddddddddddddddd"]
+  }
+}

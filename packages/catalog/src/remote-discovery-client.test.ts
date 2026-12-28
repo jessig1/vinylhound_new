@@ -112,6 +112,53 @@ describe("createRemoteDiscoveryClient", () => {
     );
   });
 
+  it("asks for many album summaries in one signed request", async () => {
+    const request = vi.fn(
+      async (_url: RequestInfo | URL, init?: RequestInit) => {
+        const header = (init?.headers as Record<string, string>).authorization;
+        expect(
+          verifyServiceRequest(SECRET, header.replace(/^Bearer /, "")),
+        ).toEqual({ userId });
+        return jsonResponse({
+          albums: [album],
+          pendingIds: ["2weenld61qoidwYuZ1GESB"],
+          missingIds: [],
+        });
+      },
+    );
+    const client = createRemoteDiscoveryClient({
+      baseUrl: BASE_URL,
+      sharedSecret: SECRET,
+      fetch: request as typeof fetch,
+    });
+
+    const result = await client.getAlbumSummaries({
+      albumIds: [album.id, "2weenld61qoidwYuZ1GESB", album.id],
+      maxFetches: 12,
+      userId,
+    });
+
+    expect(result.albums).toEqual([album]);
+    expect(result.pendingIds).toEqual(["2weenld61qoidwYuZ1GESB"]);
+    const [url] = request.mock.calls[0] as unknown as [RequestInfo | URL];
+    expect(String(url)).toBe(
+      `${BASE_URL}/internal/v1/discovery/albums?ids=${album.id}%2C2weenld61qoidwYuZ1GESB&maxFetches=12`,
+    );
+  });
+
+  it("answers an empty summaries request locally", async () => {
+    const request = vi.fn();
+    const client = createRemoteDiscoveryClient({
+      baseUrl: BASE_URL,
+      sharedSecret: SECRET,
+      fetch: request as unknown as typeof fetch,
+    });
+    expect(
+      await client.getAlbumSummaries({ albumIds: [], maxFetches: 12, userId }),
+    ).toEqual({ albums: [], pendingIds: [], missingIds: [] });
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("maps a 503 not_configured response to the matching category", async () => {
     const request = vi.fn(async () =>
       jsonResponse(

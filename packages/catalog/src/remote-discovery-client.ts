@@ -1,5 +1,6 @@
 import {
   DiscoveryAlbumDetailResponseSchema,
+  DiscoveryAlbumSummariesResponseSchema,
   DiscoveryArtistDetailResponseSchema,
   DiscoverySearchResponseSchema,
   parseResponse,
@@ -16,10 +17,12 @@ import {
 import {
   DiscoveryProviderError,
   isDiscoveryProviderError,
+  type DiscoveryAlbumSummaries,
   type DiscoveryProvider,
   type DiscoveryProviderErrorCategory,
   type DiscoverySearchInput,
   type GetDiscoveryAlbumInput,
+  type GetDiscoveryAlbumSummariesInput,
   type GetDiscoveryArtistInput,
 } from "./discovery-provider.ts";
 import {
@@ -156,6 +159,31 @@ export function createRemoteDiscoveryClient(
           "invalid_response",
           false,
           "The discovery service's album response did not match the expected schema.",
+        );
+      }
+    },
+
+    async getAlbumSummaries(
+      input: GetDiscoveryAlbumSummariesInput,
+    ): Promise<DiscoveryAlbumSummaries> {
+      if (!input.albumIds.length) {
+        return { albums: [], pendingIds: [], missingIds: [] };
+      }
+      const params = new URLSearchParams({
+        ids: [...new Set(input.albumIds)].join(","),
+        maxFetches: String(input.maxFetches),
+      });
+      const payload = await call(
+        `/internal/v1/discovery/albums?${params.toString()}`,
+        input.userId,
+      );
+      try {
+        return parseResponse(DiscoveryAlbumSummariesResponseSchema, payload);
+      } catch {
+        throw new DiscoveryProviderError(
+          "invalid_response",
+          false,
+          "The discovery service's album summaries did not match the expected schema.",
         );
       }
     },
