@@ -40,6 +40,14 @@ function copyEditor(page: Page, index: number) {
   });
 }
 
+/** Opens the record's Manage panel, where copies, notes and removal live. */
+async function openManage(page: Page, title: string) {
+  await page.getByRole("button", { name: "Manage" }).click();
+  const panel = page.getByRole("dialog", { name: title });
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
 test("edits, adds and removes copies, keeps the record owned after the last one, and moves it only then", async ({
   page,
 }) => {
@@ -47,9 +55,12 @@ test("edits, adds and removes copies, keeps the record owned after the last one,
   const { itemId } = await placeOwnedRecord(page, title);
 
   await page.goto(`/library/${itemId}`);
-  await expect(page.getByRole("heading", { name: title })).toBeVisible();
   await expect(
-    page.getByRole("heading", { name: "1 physical copy" }),
+    page.getByRole("heading", { name: title, level: 1 }),
+  ).toBeVisible();
+  let panel = await openManage(page, title);
+  await expect(
+    panel.getByRole("heading", { name: "1 physical copy" }),
   ).toBeVisible();
 
   // Grade and place the first copy; the saved state is what the server kept.
@@ -65,17 +76,24 @@ test("edits, adds and removes copies, keeps the record owned after the last one,
   // The button re-enables once the router refresh has landed; reloading
   // while that refresh is in flight aborts the navigation on Firefox.
   await expect(first.getByRole("button", { name: "Save copy" })).toBeEnabled();
+  // The panel stays open across that refresh, so edits can follow each other.
+  await expect(panel).toBeVisible();
 
   await page.reload();
+  // The grade shows on the page itself, without opening the panel.
+  await expect(
+    page.locator(".album-facts-row").getByText("Media Very Good Plus"),
+  ).toBeVisible();
+  panel = await openManage(page, title);
   await expect(copyEditor(page, 1).locator("summary")).toContainText(
     "Media Very Good Plus · Shelf E2E · Acquired 2026-08-30",
   );
 
   // A second pressing is recorded explicitly.
-  await page.getByRole("button", { name: "Add another copy" }).click();
-  await expect(page.getByText("Copy added.")).toBeVisible();
+  await panel.getByRole("button", { name: "Add another copy" }).click();
+  await expect(panel.getByText("Copy added.")).toBeVisible();
   await expect(
-    page.getByRole("heading", { name: "2 physical copies" }),
+    panel.getByRole("heading", { name: "2 physical copies" }),
   ).toBeVisible();
   const second = copyEditor(page, 2);
   await expect(second).toBeVisible();
@@ -86,57 +104,63 @@ test("edits, adds and removes copies, keeps the record owned after the last one,
   await expect(second.getByText("Remove copy 2?")).toBeVisible();
   await second.getByRole("button", { name: "Yes, remove copy 2" }).click();
   await expect(
-    page.getByRole("heading", { name: "1 physical copy" }),
+    panel.getByRole("heading", { name: "1 physical copy" }),
   ).toBeVisible();
   await expect(copyEditor(page, 2)).toHaveCount(0);
 
   // The last copy can be removed; the confirmation says the record stays
-  // owned, and afterwards the page says so and offers the way back.
+  // owned, and afterwards the panel says so and offers the way back.
   const last = copyEditor(page, 1);
   await last.locator("summary").click();
   await last.getByRole("button", { name: "Remove copy" }).click();
   await expect(last.getByText("This is the only copy recorded.")).toBeVisible();
   await last.getByRole("button", { name: "Yes, remove copy 1" }).click();
   await expect(
-    page.getByRole("heading", { name: "No copies recorded" }),
+    panel.getByRole("heading", { name: "No copies recorded" }),
   ).toBeVisible();
   await expect(
-    page.getByText("Every copy of this record has been removed."),
+    panel.getByText("Every copy of this record has been removed."),
   ).toBeVisible();
-  await expect(
-    page.getByText("In your collection", { exact: true }),
-  ).toBeVisible();
-  await expect(page.getByRole("button", { name: "Add a copy" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Add a copy" })).toBeVisible();
 
   const accessibility = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa"])
     .analyze();
   expect(accessibility.violations).toEqual([]);
 
+  await panel.getByRole("button", { name: "Done" }).click();
+  await expect(panel).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "In my collection" }),
+  ).toHaveAttribute("aria-pressed", "true");
+
   // With nothing left to orphan, the ADR-0011 move to the wishlist works,
   // and moving back records a first copy again.
-  const moveToWishlist = page.getByRole("button", { name: "Move to wishlist" });
+  const moveToWishlist = page.getByRole("button", { name: "On my wishlist" });
   await expect(moveToWishlist).toBeEnabled();
   await moveToWishlist.click();
+  // The move settles: the wishlist side is the pressed one and both enable.
+  await expect(moveToWishlist).toHaveAttribute("aria-pressed", "true");
   await expect(
-    page.getByText("On your wishlist", { exact: true }),
-  ).toBeVisible();
-  // The move settles: feedback lands and the buttons come back enabled.
-  await expect(page.getByText("Moved to your wishlist.")).toBeVisible();
-  await expect(page.getByRole("heading", { name: /copies|copy/ })).toHaveCount(
-    0,
-  );
-  await page.getByRole("button", { name: "I own this now" }).click();
+    page.getByRole("button", { name: "In my collection" }),
+  ).toBeEnabled();
+  panel = await openManage(page, title);
   await expect(
-    page.getByText("In your collection", { exact: true }),
-  ).toBeVisible();
-  await expect(page.getByText("Moved to your collection.")).toBeVisible();
+    panel.getByRole("heading", { name: /physical cop|No copies/ }),
+  ).toHaveCount(0);
+  await panel.getByRole("button", { name: "Done" }).click();
+
+  await page.getByRole("button", { name: "In my collection" }).click();
   await expect(
-    page.getByRole("heading", { name: "1 physical copy" }),
-  ).toBeVisible();
+    page.getByRole("button", { name: "In my collection" }),
+  ).toHaveAttribute("aria-pressed", "true");
   await expect(
-    page.getByRole("button", { name: "Move to wishlist" }),
+    page.getByRole("button", { name: "On my wishlist" }),
   ).toBeDisabled();
+  panel = await openManage(page, title);
+  await expect(
+    panel.getByRole("heading", { name: "1 physical copy" }),
+  ).toBeVisible();
 });
 
 test("adds a copy once per idempotency key and refuses a copy it cannot resolve", async ({

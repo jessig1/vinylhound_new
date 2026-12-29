@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import {
   createContext,
   type ReactNode,
@@ -16,7 +15,7 @@ import type {
   OfficialMatch,
 } from "@vinylhound/contracts";
 
-import { DiscoveryArt } from "../discover/discovery-art";
+import { AlbumFacts, RelatedAlbums } from "../discover/album-detail-view";
 import {
   fetchDiscoveryAlbum,
   fetchDiscoveryArtist,
@@ -106,13 +105,54 @@ export function LibraryItemDiscoveryProvider({
   );
 }
 
+/** One line under the title: release date, label, track count, genres. */
+export function LibraryItemMeta() {
+  const { album } = useContext(SpotifyAlbumContext);
+  if (!album) return null;
+  const line = [
+    album.releaseDate,
+    album.label,
+    album.totalTracks ? `${album.totalTracks} tracks` : null,
+    album.genres.slice(0, 3).join(", ") || null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return line ? <p className="album-view__meta">{line}</p> : null;
+}
+
+/**
+ * Album facts from Spotify (release date, label, genres, barcode) with the
+ * link back to the album that Spotify's terms require; renders nothing until
+ * the official album loads, so unmatched records are unchanged.
+ */
+export function LibraryItemAlbumFacts() {
+  const { album } = useContext(SpotifyAlbumContext);
+  if (!album) return null;
+  return (
+    <section className="settings-card">
+      <h2>About this album</h2>
+      <AlbumFacts album={album} />
+    </section>
+  );
+}
+
 /** Tracklist section; renders nothing until a Spotify album with tracks loads. */
 export function LibraryItemTracklist() {
   const { album } = useContext(SpotifyAlbumContext);
   if (!album?.tracks.length) return null;
+  const totalMs = album.tracks.reduce(
+    (sum, track) => sum + (track.durationMs ?? 0),
+    0,
+  );
   return (
-    <section className="settings-card">
-      <h2>Tracklist</h2>
+    <section className="settings-card" id="tracklist">
+      <h2>
+        Tracklist
+        <small>
+          {album.tracks.length} tracks
+          {totalMs ? ` · ${formatDuration(totalMs)}` : ""}
+        </small>
+      </h2>
       <div className="discover-tracklist">
         <ol>
           {album.tracks.map((track) => (
@@ -135,31 +175,5 @@ export function LibraryItemTracklist() {
 /** Related-albums section; renders nothing until the artist lookup resolves. */
 export function LibraryItemRelatedAlbums() {
   const { relatedAlbums } = useContext(SpotifyAlbumContext);
-  if (!relatedAlbums.length) return null;
-  return (
-    <section className="settings-card">
-      <h2>Related albums</h2>
-      <div className="discovery-grid">
-        {relatedAlbums.map((related) => (
-          <Link
-            className="discovery-card"
-            href={`/discover/albums/${related.id}`}
-            key={related.id}
-          >
-            <DiscoveryArt
-              id={related.id}
-              title={related.title}
-              url={related.coverUrl}
-            />
-            <span className="discovery-card__body">
-              <strong>{related.title}</strong>
-              <small className="discovery-card__meta">
-                {related.releaseYear ?? ""}
-              </small>
-            </span>
-          </Link>
-        ))}
-      </div>
-    </section>
-  );
+  return <RelatedAlbums albums={relatedAlbums} />;
 }

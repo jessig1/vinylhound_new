@@ -1,7 +1,10 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
-import type { DiscoveryAlbumDetail } from "@vinylhound/contracts";
+import type {
+  DiscoveryAlbum,
+  DiscoveryAlbumDetail,
+} from "@vinylhound/contracts";
 import {
   DatabaseCommandError,
   getAlbumPage,
@@ -15,11 +18,11 @@ import {
 import { requireUserId } from "@/server/auth";
 import { getServerContext, type ServerContext } from "@/server/context";
 
-import { CoverArt } from "../../cover-art";
+import { AlbumGallery, type GallerySlide } from "../../library/album-gallery";
 import {
   AlbumFacts,
-  AlbumHeader,
   AlbumTracklist,
+  RelatedAlbums,
 } from "../../discover/album-detail-view";
 import { toneForId } from "../../library-album-card";
 import { Icon } from "../../ui";
@@ -72,6 +75,10 @@ export default async function AlbumPageRoute({
     }),
   ]);
 
+  const related = official
+    ? await loadRelatedAlbums(context, userId, official)
+    : [];
+
   const scanIds = yourItems.flatMap((item) =>
     item.confirmedFromScanId ? [item.confirmedFromScanId] : [],
   );
@@ -100,6 +107,28 @@ export default async function AlbumPageRoute({
 
   const custom = page.spotifyAlbumId === null;
 
+  // The official cover leads; the viewer's own photos follow.
+  const slides: GallerySlide[] = [];
+  if (official?.coverUrl) {
+    slides.push({
+      key: "official",
+      label: "Official cover · Spotify",
+      officialUrl: official.coverUrl,
+    });
+  }
+  yourItems.forEach((item, index) => {
+    const scanId = item.confirmedFromScanId;
+    if (!scanId) return;
+    (photos[index] ?? []).forEach((image, position, all) => {
+      slides.push({
+        key: image.id,
+        label: `Your photo ${position + 1} of ${all.length}`,
+        image: { scanId, imageId: image.id },
+      });
+    });
+  });
+  const tone = toneForId(page.id);
+
   return (
     <main className="content-page album-page">
       <Link className="back-link" href="/collection">
@@ -107,117 +136,137 @@ export default async function AlbumPageRoute({
         Back to collection
       </Link>
 
-      {official ? (
-        <AlbumHeader album={official} />
-      ) : (
-        <header className="page-heading">
-          <p className="section-kicker">{custom ? "Custom entry" : "Album"}</p>
-          <h1>{page.title}</h1>
-          <p className="result-artist">{page.artist}</p>
-        </header>
-      )}
+      <div className="album-view">
+        <div className="album-view__top">
+          <div className="album-view__gallery">
+            <AlbumGallery
+              slides={
+                slides.length
+                  ? slides
+                  : [{ key: "none", label: "No picture yet" }]
+              }
+              title={page.title}
+              tone={tone}
+            />
+          </div>
 
-      {custom ? (
-        <p className="field-help">
-          This album is not matched to an official release. The names and
-          pressings below were recorded by collectors; your own notes, photos
-          and copies stay private to you.
-        </p>
-      ) : official ? null : (
-        <p className="field-help" role="status">
-          Spotify&rsquo;s details for this album aren&rsquo;t available right
-          now. Your own records below are unaffected.
-        </p>
-      )}
-
-      <section className="settings-card" aria-label="Your copy">
-        <h2>Your copy</h2>
-        {yourItems.length ? (
-          yourItems.map((item, index) => {
-            const wishlist = item.list === "wishlist";
-            const scanId = item.confirmedFromScanId;
-            const scannedAt = scanId ? scanDates.get(scanId) : undefined;
-            const itemPhotos = photos[index] ?? [];
-            const savedAs =
-              item.release.artist !== page.artist ||
-              item.release.title !== page.title
-                ? `${item.release.artist} — ${item.release.title}`
-                : null;
-            return (
-              <article className="album-owned" key={item.id}>
-                <p>
-                  <span
-                    className={`status ${wishlist ? "status--review" : "status--success"}`}
-                  >
-                    <Icon name={wishlist ? "heart" : "collection"} size={14} />
-                    {wishlist ? "On your wishlist" : "In your collection"}
-                  </span>
-                </p>
-                <dl className="detail-list">
-                  {wishlist ? null : (
-                    <div>
-                      <dt>Quantity</dt>
-                      <dd>{item.copyCount}</dd>
-                    </div>
-                  )}
-                  <div>
-                    <dt>Saved</dt>
-                    <dd>{new Date(item.createdAt).toLocaleDateString()}</dd>
-                  </div>
-                  {scanId && scannedAt ? (
-                    <div>
-                      <dt>Scanned</dt>
-                      <dd>
-                        <Link href={`/scans/${scanId}`}>
-                          {new Date(scannedAt).toLocaleDateString()}
-                        </Link>
-                      </dd>
-                    </div>
-                  ) : null}
-                  {savedAs ? (
-                    <div>
-                      <dt>Saved as</dt>
-                      <dd>{savedAs}</dd>
-                    </div>
-                  ) : null}
-                </dl>
-                {scanId && itemPhotos.length ? (
-                  <div className="library-item-photos">
-                    {itemPhotos.map((image) => (
-                      <div
-                        className="library-item-photos__thumb"
-                        key={image.id}
-                      >
-                        <CoverArt
-                          image={{ scanId, imageId: image.id }}
-                          title={`${page.title}, your photo`}
-                          tone={toneForId(image.id)}
-                        />
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-                <Link className="text-button" href={`/library/${item.id}`}>
-                  Open your record
+          <header className="album-view__summary">
+            <p className="section-kicker">
+              {custom
+                ? "Custom entry"
+                : official?.albumType === "album"
+                  ? "Album"
+                  : (official?.albumType ?? "Album")}
+            </p>
+            <h1>{official?.title ?? page.title}</h1>
+            <p className="album-view__artist">
+              {official &&
+              official.artistIds.length === 1 &&
+              official.artistIds[0] ? (
+                <Link href={`/discover/artists/${official.artistIds[0]}`}>
+                  {official.artist}
                 </Link>
-              </article>
-            );
-          })
-        ) : (
-          <p className="field-help">
-            This album isn&rsquo;t in your collection or wishlist.
-          </p>
-        )}
-      </section>
+              ) : (
+                (official?.artist ?? page.artist)
+              )}
+            </p>
+            {official ? (
+              <p className="album-view__meta">
+                {[
+                  official.releaseDate,
+                  official.label,
+                  official.totalTracks
+                    ? `${official.totalTracks} tracks`
+                    : null,
+                  official.genres.slice(0, 3).join(", ") || null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+            ) : null}
+            <section className="album-view__yours-card" aria-label="Your copy">
+              {yourItems.length ? (
+                yourItems.map((item) => {
+                  const wishlist = item.list === "wishlist";
+                  const scanId = item.confirmedFromScanId;
+                  const scannedAt = scanId ? scanDates.get(scanId) : undefined;
+                  return (
+                    <div className="album-view__yours" key={item.id}>
+                      <span
+                        className={`status ${wishlist ? "status--review" : "status--success"}`}
+                      >
+                        <Icon
+                          name={wishlist ? "heart" : "collection"}
+                          size={14}
+                        />
+                        {wishlist
+                          ? "On your wishlist"
+                          : `In your collection · ${item.copyCount} ${item.copyCount === 1 ? "copy" : "copies"}`}
+                      </span>
+                      <small className="field-help">
+                        Saved {new Date(item.createdAt).toLocaleDateString()}
+                        {scanId && scannedAt ? (
+                          <>
+                            {" · "}
+                            <Link href={`/scans/${scanId}`}>
+                              Scanned {new Date(scannedAt).toLocaleDateString()}
+                            </Link>
+                          </>
+                        ) : null}
+                      </small>
+                      <Link
+                        className="text-button"
+                        href={`/library/${item.id}`}
+                      >
+                        Open your record
+                      </Link>
+                    </div>
+                  );
+                })
+              ) : (
+                <p className="field-help">
+                  This album isn&rsquo;t in your collection or wishlist.
+                </p>
+              )}
+            </section>
+            {official ? (
+              <a
+                className="text-button"
+                href={official.externalUrl}
+                rel="noreferrer noopener"
+                target="_blank"
+              >
+                Open on Spotify
+              </a>
+            ) : null}
+            {custom ? (
+              <p className="field-help">
+                This album is not matched to an official release. The names and
+                pressings below were recorded by collectors; your own notes,
+                photos and copies stay private to you.
+              </p>
+            ) : official ? null : (
+              <p className="field-help" role="status">
+                Spotify&rsquo;s details for this album aren&rsquo;t available
+                right now. Your own records are unaffected.
+              </p>
+            )}
+          </header>
 
-      {official ? (
-        <>
-          <AlbumTracklist album={official} />
-          <AlbumFacts album={official} />
-        </>
-      ) : null}
-
-      <Pressings pressings={page.pressings} />
+          <div className="album-view__main">
+            {official ? (
+              <>
+                <AlbumTracklist album={official} />
+                <AlbumFacts album={official} />
+              </>
+            ) : null}
+            <Pressings pressings={page.pressings} />
+          </div>
+        </div>
+        <div className="album-view__related">
+          <RelatedAlbums albums={related} />
+        </div>
+      </div>
     </main>
   );
 }
@@ -243,6 +292,30 @@ async function loadOfficialAlbum(
     ]);
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The artist's other albums; a failure or slow answer just hides the section. */
+async function loadRelatedAlbums(
+  context: ServerContext,
+  userId: string,
+  album: DiscoveryAlbumDetail,
+): Promise<DiscoveryAlbum[]> {
+  const artistId = album.artistIds[0];
+  if (!artistId || !context.discovery) return [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const result = await Promise.race([
+      context.discovery.getArtist({ artistId, userId }),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), OFFICIAL_ALBUM_TIMEOUT_MS);
+      }),
+    ]);
+    return (result?.albums ?? []).filter((other) => other.id !== album.id);
+  } catch {
+    return [];
   } finally {
     clearTimeout(timer);
   }

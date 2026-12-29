@@ -171,17 +171,16 @@ test("shows the official cover in the grid, dashboard and profile, and lets the 
   ).toHaveAttribute("src", SPOTIFY_COVER);
 
   await page.goto(`/library/${itemId}`);
-  const hero = page.locator(".library-item-cover img.album-art__photo");
+  const hero = page.locator(".album-gallery__stage img.album-art__photo");
   await expect(hero).toHaveAttribute("src", SPOTIFY_COVER);
+  // The match and the way out of it live in the record's Manage panel.
+  await page.getByRole("button", { name: "Manage" }).click();
   await expect(page.getByText("Official cover from")).toBeVisible();
-  await expect(page.getByRole("link", { name: "Spotify" })).toHaveAttribute(
-    "href",
-    `https://open.spotify.com/album/${ALBUM_ID}`,
-  );
-  // No scan behind this record, so there are no photos to list.
-  await expect(page.getByRole("heading", { name: "Your photos" })).toHaveCount(
-    0,
-  );
+  await expect(
+    page.getByRole("link", { name: "Spotify", exact: true }),
+  ).toHaveAttribute("href", `https://open.spotify.com/album/${ALBUM_ID}`);
+  // No scan behind this record, so the gallery holds only the official cover.
+  await expect(page.locator(".album-gallery__thumb")).toHaveCount(0);
   const accessibility = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa"])
     .analyze();
@@ -290,19 +289,20 @@ test("a scanned record shows the official cover and keeps the user's photo on it
 
   try {
     await page.goto(`/library/${itemId}`);
-    const hero = page.locator(".library-item-cover img.album-art__photo");
+    const hero = page.locator(".album-gallery__stage img.album-art__photo");
     await expect(hero).toHaveAttribute("src", SPOTIFY_COVER);
 
-    // The photo the user took is part of the profile, not replaced by the cover.
-    await expect(
-      page.getByRole("heading", { name: "Your photos" }),
-    ).toBeVisible();
-    const photos = page.locator(".library-item-photos img.album-art__photo");
-    await photos.first().scrollIntoViewIfNeeded();
-    await expect(photos).toHaveCount(1);
-    await expect(photos.first()).not.toHaveAttribute("src", SPOTIFY_COVER);
+    // The official cover leads the gallery; the photo the user took follows it.
+    await expect(page.locator(".album-gallery__thumb")).toHaveCount(2);
+    await page.getByRole("button", { name: "Your photo 1 of 1" }).click();
+    await expect(hero).not.toHaveAttribute("src", SPOTIFY_COVER);
+    await page
+      .getByRole("button", { name: "Official cover · Spotify" })
+      .click();
+    await expect(hero).toHaveAttribute("src", SPOTIFY_COVER);
 
     // Dropping the official cover falls back to that same photo.
+    await page.getByRole("button", { name: "Manage" }).click();
     await page
       .getByRole("button", { name: "Not this album? Use my photo" })
       .click();

@@ -1,7 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import type { LibraryItemResult } from "@vinylhound/contracts";
 import {
   DatabaseCommandError,
   getLibraryItemForUser,
@@ -12,7 +11,6 @@ import { requireUserId } from "@/server/auth";
 import { getServerContext } from "@/server/context";
 import { withOfficialMatches } from "@/server/official-match";
 
-import { CoverArt } from "../../cover-art";
 import { toneForId } from "../../library-album-card";
 import { AddLibraryCopy } from "../../library-copy-add";
 import { LibraryCopyEditor } from "../../library-copy-editor";
@@ -24,8 +22,14 @@ import { Icon } from "../../ui";
 import {
   LibraryItemDiscoveryProvider,
   LibraryItemRelatedAlbums,
+  LibraryItemMeta,
   LibraryItemTracklist,
 } from "../library-item-discovery";
+import { AlbumGallery, type GallerySlide } from "../album-gallery";
+import { LibraryItemFacts } from "../library-item-summary";
+import { LibraryListSwitch } from "../library-list-switch";
+import { ManageRecord, ManageSection } from "../manage-record";
+import { RecordPressingDetails } from "../record-pressing-details";
 import { OfficialMatchControl } from "../official-match-control";
 
 export const dynamic = "force-dynamic";
@@ -58,11 +62,38 @@ export default async function LibraryItemPage({
 
   const { release } = item;
   const wishlist = item.list === "wishlist";
-  const facts = releaseFacts(item);
   const scanId = item.confirmedFromScanId;
   const scanImages = scanId
     ? await listScanImagesForUser(context.database.scan, { userId, scanId })
     : [];
+
+  const slides: GallerySlide[] = [];
+  if (item.officialMatch?.coverUrl) {
+    slides.push({
+      key: "official",
+      label: "Official cover · Spotify",
+      officialUrl: item.officialMatch.coverUrl,
+      // If the official image fails to load, the user's first photo stands in.
+      image:
+        scanImages[0] && scanId ? { scanId, imageId: scanImages[0].id } : null,
+    });
+  }
+  if (scanId) {
+    scanImages.forEach((image, position) => {
+      slides.push({
+        key: image.id,
+        label: `Your photo ${position + 1} of ${scanImages.length}`,
+        image: { scanId, imageId: image.id },
+      });
+    });
+  }
+  if (!slides.length) {
+    slides.push({
+      key: "cover",
+      label: "Your cover",
+      image: item.coverImage,
+    });
+  }
 
   return (
     <main className="content-page library-item-page">
@@ -76,149 +107,155 @@ export default async function LibraryItemPage({
         officialAlbumId={item.officialAlbumId ?? null}
         officialMatch={item.officialMatch ?? null}
       >
-        <div className="library-item-layout">
-          <header className="page-heading library-item-heading">
-            <p className="section-kicker">
-              {wishlist ? "Want list" : "Record shelf"}
-            </p>
-            <h1>{release.title}</h1>
-            <p className="result-artist">{release.artist}</p>
-          </header>
+        <div className="album-view">
+          <div className="album-view__top">
+            <div className="album-view__gallery">
+              <AlbumGallery
+                slides={slides}
+                title={release.title}
+                tone={toneForId(item.id)}
+              />
+            </div>
 
-          <div className="library-item-cover">
-            <CoverArt
-              image={item.coverImage}
-              officialUrl={item.officialMatch?.coverUrl}
-              title={release.title}
-              tone={toneForId(item.id)}
-            />
-            <OfficialMatchControl
-              checked={Boolean(item.officialMatchCheckedAt)}
-              hasPhoto={scanImages.length > 0}
-              itemId={item.id}
-              officialMatch={item.officialMatch ?? null}
-            />
-            <span
-              className={`status ${wishlist ? "status--review" : "status--success"}`}
-            >
-              <Icon name={wishlist ? "heart" : "collection"} size={14} />
-              {wishlist ? "On your wishlist" : "In your collection"}
-            </span>
-            {item.albumId ? (
-              <Link className="text-button" href={`/albums/${item.albumId}`}>
-                {item.officialAlbumId
-                  ? "Official album page"
-                  : "Album page (custom entry)"}
-              </Link>
-            ) : null}
-            {item.confirmedFromScanId ? (
-              <Link
-                className="text-button"
-                href={`/scans/${item.confirmedFromScanId}`}
-              >
-                View the original scan
-              </Link>
-            ) : null}
-          </div>
-
-          <div className="library-item-main">
-            <section className="settings-card">
-              <h2>Release details</h2>
-              {facts.length ? (
-                <dl className="detail-list">
-                  {facts.map((fact) => (
-                    <div key={fact.label}>
-                      <dt>{fact.label}</dt>
-                      <dd>{fact.value}</dd>
-                    </div>
-                  ))}
-                </dl>
-              ) : (
-                <p className="field-help">
-                  No edition details were recorded for this release. Open the
-                  original scan to add them.
+            <div className="album-view__summary">
+              <header className="album-view__heading">
+                <p className="section-kicker">
+                  {item.officialAlbumId ? "Album" : "Custom entry"}
                 </p>
-              )}
-              <CatalogLink item={item} />
-              <p className="pressing-note">
-                <Icon name="info" size={16} /> A cover identifies a release
-                concept. Only edition details you verified from the record
-                itself prove a specific pressing.
-              </p>
-            </section>
-
-            {scanImages.length && scanId ? (
-              <section className="settings-card">
-                <h2>Your photos</h2>
-                <p className="field-help">
-                  {item.officialMatch
-                    ? "Photos you took of this record. The official cover is shown above."
-                    : "Photos you took of this record."}
-                </p>
-                <div className="library-item-photos">
-                  {scanImages.map((image) => (
-                    <div className="library-item-photos__thumb" key={image.id}>
-                      <CoverArt
-                        image={{ scanId, imageId: image.id }}
-                        title={`${release.title}, your photo`}
-                        tone={toneForId(image.id)}
-                      />
-                    </div>
-                  ))}
+                <h1>{release.title}</h1>
+                <p className="album-view__artist">{release.artist}</p>
+                <LibraryItemMeta />
+                <div className="album-view__links">
+                  {item.officialMatch?.sourceUrl ? (
+                    <a
+                      className="text-button"
+                      href={item.officialMatch.sourceUrl}
+                      rel="noreferrer noopener"
+                      target="_blank"
+                    >
+                      Open on Spotify
+                    </a>
+                  ) : null}
+                  {item.albumId ? (
+                    <Link
+                      className="text-button"
+                      href={`/albums/${item.albumId}`}
+                    >
+                      {item.officialAlbumId
+                        ? "Shared album page"
+                        : "Album page (custom entry)"}
+                    </Link>
+                  ) : null}
                 </div>
-              </section>
-            ) : null}
-
-            <LibraryItemTracklist />
-
-            <section className="settings-card">
-              <h2>Your notes</h2>
-              <LibraryNotesEditor itemId={item.id} notes={item.notes} />
-            </section>
-
-            {wishlist ? null : (
-              <section className="settings-card">
-                <h2>
-                  {item.copyCount === 0
-                    ? "No copies recorded"
-                    : `${item.copyCount} physical ${item.copyCount === 1 ? "copy" : "copies"}`}
-                </h2>
-                {item.copies.length ? (
-                  <div className="copy-list">
-                    {item.copies.map((copy, index) => (
-                      <LibraryCopyEditor
-                        copy={copy}
-                        copyCount={item.copyCount}
-                        index={index + 1}
-                        itemId={item.id}
-                        key={copy.id}
-                      />
-                    ))}
-                  </div>
-                ) : (
-                  // Reached only by removing the last copy: every way into the
-                  // collection records one. The record stays owned until the
-                  // user says otherwise below (ADR-0024).
+                {item.officialAlbumId ? null : (
                   <p className="field-help">
-                    Every copy of this record has been removed. It stays in your
-                    collection until you move it to your wishlist or remove it
-                    below; if you still own a copy, add it here.
+                    Not matched to an official album, so there is no official
+                    cover, tracklist or related albums yet.
                   </p>
                 )}
-                <AddLibraryCopy copyCount={item.copyCount} itemId={item.id} />
+              </header>
+
+              <section
+                className="album-view__yours-panel"
+                aria-labelledby="your-record-title"
+              >
+                <div className="album-view__yours-head">
+                  <h2 id="your-record-title">Your record</h2>
+                  <ManageRecord title={release.title}>
+                    {wishlist ? null : (
+                      <ManageSection
+                        title={
+                          item.copyCount === 0
+                            ? "No copies recorded"
+                            : `${item.copyCount} physical ${item.copyCount === 1 ? "copy" : "copies"}`
+                        }
+                        description="Grade each copy and note where it lives."
+                      >
+                        {item.copies.length ? (
+                          <div className="copy-list">
+                            {item.copies.map((copy, index) => (
+                              <LibraryCopyEditor
+                                copy={copy}
+                                copyCount={item.copyCount}
+                                index={index + 1}
+                                itemId={item.id}
+                                key={copy.id}
+                              />
+                            ))}
+                          </div>
+                        ) : (
+                          // Reached only by removing the last copy: every way
+                          // into the collection records one. The record stays
+                          // owned until the user says otherwise (ADR-0024).
+                          <p className="field-help">
+                            Every copy of this record has been removed. It stays
+                            in your collection until you move it to your
+                            wishlist or remove it below; if you still own a
+                            copy, add it here.
+                          </p>
+                        )}
+                        <AddLibraryCopy
+                          copyCount={item.copyCount}
+                          itemId={item.id}
+                        />
+                      </ManageSection>
+                    )}
+
+                    <ManageSection title="Notes">
+                      <LibraryNotesEditor itemId={item.id} notes={item.notes} />
+                    </ManageSection>
+
+                    {item.officialMatch || item.officialMatchCheckedAt ? (
+                      <ManageSection title="Official cover">
+                        <OfficialMatchControl
+                          checked={Boolean(item.officialMatchCheckedAt)}
+                          hasPhoto={scanImages.length > 0}
+                          itemId={item.id}
+                          officialMatch={item.officialMatch ?? null}
+                        />
+                      </ManageSection>
+                    ) : null}
+
+                    <ManageSection title="Pressing details">
+                      <RecordPressingDetails item={item} />
+                      {item.confirmedFromScanId ? (
+                        <Link
+                          className="text-button"
+                          href={`/scans/${item.confirmedFromScanId}`}
+                        >
+                          View the original scan
+                        </Link>
+                      ) : null}
+                    </ManageSection>
+
+                    <ManageSection title="Remove">
+                      <LibraryItemActions
+                        copyCount={item.copyCount}
+                        itemId={item.id}
+                        list={item.list}
+                        showMove={false}
+                        title={release.title}
+                      />
+                    </ManageSection>
+                  </ManageRecord>
+                </div>
+                <LibraryListSwitch
+                  copyCount={item.copyCount}
+                  itemId={item.id}
+                  list={item.list}
+                />
+                <LibraryItemFacts item={item} />
+                {item.notes ? (
+                  <p className="album-view__notes">{item.notes}</p>
+                ) : null}
               </section>
-            )}
+            </div>
 
-            <section className="settings-card">
-              <h2>Manage this record</h2>
-              <LibraryItemActions
-                copyCount={item.copyCount}
-                itemId={item.id}
-                list={item.list}
-                title={release.title}
-              />
-            </section>
-
+            <div className="album-view__main">
+              <LibraryItemTracklist />
+            </div>
+          </div>
+          <div className="album-view__related">
             <LibraryItemRelatedAlbums />
           </div>
         </div>
@@ -229,50 +266,4 @@ export default async function LibraryItemPage({
       />
     </main>
   );
-}
-
-function CatalogLink({ item }: { item: LibraryItemResult }) {
-  const reference = item.release.catalogReference;
-  // Only https links are rendered: the reference travels through a client-sent
-  // confirmation body, so its URL is not trusted as an href by default.
-  if (!reference || !reference.sourceUrl.startsWith("https://")) {
-    return (
-      <p className="field-help">
-        No catalog release is linked to this record yet.
-      </p>
-    );
-  }
-  return (
-    <p className="catalog-link">
-      <a href={reference.sourceUrl} rel="noreferrer noopener" target="_blank">
-        View this{" "}
-        {reference.provider === "spotify"
-          ? "album on Spotify"
-          : "edition on MusicBrainz"}
-      </a>{" "}
-      <small>
-        Matched {new Date(reference.fetchedAt).toLocaleDateString()}
-      </small>
-    </p>
-  );
-}
-
-function releaseFacts(item: LibraryItemResult) {
-  const { release } = item;
-  const entries: Array<{ label: string; value: string }> = [];
-  const add = (label: string, value: string | number | null) => {
-    if (value !== null && value !== "")
-      entries.push({ label, value: String(value) });
-  };
-
-  add("Released", release.releaseDate ?? release.releaseYear);
-  add("Label", release.label);
-  add("Catalog number", release.catalogNumber);
-  add("Format", release.format);
-  add("Country", release.country);
-  add("Packaging", release.packaging);
-  add("Status", release.releaseStatus);
-  add("Barcode", release.barcode);
-  add("Saved", new Date(item.createdAt).toLocaleDateString());
-  return entries;
 }

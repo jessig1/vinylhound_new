@@ -19,11 +19,14 @@ export function LibraryItemActions({
   list,
   copyCount,
   title,
+  showMove = true,
 }: {
   itemId: string;
   list: LibraryList;
   copyCount: number;
   title: string;
+  /** False when a list switch elsewhere on the page already moves the record. */
+  showMove?: boolean;
 }) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
@@ -88,41 +91,43 @@ export function LibraryItemActions({
 
   return (
     <div className="library-item-actions">
-      <div className="library-item-actions__buttons">
-        {list === "wishlist" ? (
-          <button
-            className="primary-button"
-            disabled={busy}
-            onClick={() => moveTo("collection")}
-            type="button"
-          >
-            <Icon name="collection" size={17} />
-            {busy && !confirmingDelete ? "Moving…" : "I own this now"}
-          </button>
-        ) : (
-          <button
-            className="secondary-button"
-            disabled={busy || blockedByCopies}
-            onClick={() => moveTo("wishlist")}
-            title={
-              blockedByCopies
-                ? "Remove this record's copies before moving it back to the wishlist."
-                : undefined
-            }
-            type="button"
-          >
-            <Icon name="heart" size={17} />
-            {busy && !confirmingDelete ? "Moving…" : "Move to wishlist"}
-          </button>
-        )}
-        <span aria-live="polite" className="notes-editor__status">
-          {moved && !busy
-            ? `Moved to your ${moved === "wishlist" ? "wishlist" : "collection"}.`
-            : ""}
-        </span>
-      </div>
+      {showMove ? (
+        <div className="library-item-actions__buttons">
+          {list === "wishlist" ? (
+            <button
+              className="primary-button"
+              disabled={busy}
+              onClick={() => moveTo("collection")}
+              type="button"
+            >
+              <Icon name="collection" size={17} />
+              {busy && !confirmingDelete ? "Moving…" : "I own this now"}
+            </button>
+          ) : (
+            <button
+              className="secondary-button"
+              disabled={busy || blockedByCopies}
+              onClick={() => moveTo("wishlist")}
+              title={
+                blockedByCopies
+                  ? "Remove this record's copies before moving it back to the wishlist."
+                  : undefined
+              }
+              type="button"
+            >
+              <Icon name="heart" size={17} />
+              {busy && !confirmingDelete ? "Moving…" : "Move to wishlist"}
+            </button>
+          )}
+          <span aria-live="polite" className="notes-editor__status">
+            {moved && !busy
+              ? `Moved to your ${moved === "wishlist" ? "wishlist" : "collection"}.`
+              : ""}
+          </span>
+        </div>
+      ) : null}
 
-      {blockedByCopies ? (
+      {showMove && blockedByCopies ? (
         <p className="field-help">
           Moving this back to your wishlist means you no longer own it, so
           remove its {copyCount === 1 ? "copy" : "copies"} above first.

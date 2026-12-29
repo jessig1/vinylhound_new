@@ -1,6 +1,9 @@
 import Link from "next/link";
 
-import type { DiscoveryAlbumDetail } from "@vinylhound/contracts";
+import type {
+  DiscoveryAlbum,
+  DiscoveryAlbumDetail,
+} from "@vinylhound/contracts";
 
 import { DiscoveryArt } from "./discovery-art";
 import { formatDuration } from "./discovery-client";
@@ -100,5 +103,36 @@ function Fact({ label, value }: { label: string; value: string | null }) {
       <dt>{label}</dt>
       <dd>{value ?? "Not listed"}</dd>
     </div>
+  );
+}
+
+/** Other albums by the same artist, as links into Discover. */
+export function RelatedAlbums({ albums }: { albums: DiscoveryAlbum[] }) {
+  if (!albums.length) return null;
+  return (
+    <section className="settings-card" aria-label="Related albums">
+      <h2>Related albums</h2>
+      <div className="discovery-grid">
+        {albums.map((related) => (
+          <Link
+            className="discovery-card"
+            href={`/discover/albums/${related.id}`}
+            key={related.id}
+          >
+            <DiscoveryArt
+              id={related.id}
+              title={related.title}
+              url={related.coverUrl}
+            />
+            <span className="discovery-card__body">
+              <strong>{related.title}</strong>
+              <small className="discovery-card__meta">
+                {related.releaseYear ?? ""}
+              </small>
+            </span>
+          </Link>
+        ))}
+      </div>
+    </section>
   );
 }
