@@ -4,6 +4,8 @@ import { NextResponse } from "next/server";
 const isPublicRoute = createRouteMatcher([
   "/",
   "/privacy",
+  // Browsers fetch it without cookies, so it would always look signed out.
+  "/manifest.webmanifest",
   "/sign-in(.*)",
   "/sign-up(.*)",
   "/api/healthz",
