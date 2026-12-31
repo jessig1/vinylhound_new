@@ -6,7 +6,7 @@
   on albums (all 2026-12-30). The threshold, weights and details below were
   written with the implementation and are unreviewed. It reverses part of
   ADR-0038, so the privacy notice changed and needs the maintainer's review.
-  Implemented uncommitted on `main`.
+  Implemented on `main` in `05d5e01`.
 - Date: 2026-12-30
 - Amends: [ADR-0038](0038-album-star-ratings.md) decision 6 ("private and never
   aggregated")

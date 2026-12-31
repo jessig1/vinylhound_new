@@ -39,20 +39,33 @@ const DISMISSIBLE_STATUSES = new Set([
   ...ACTIVE_STATUSES,
 ]);
 
-export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
+export function ScanActivityRow({
+  scan,
+  variant = "dashboard",
+  onDismissed,
+}: {
+  scan: ScanActivitySummary;
+  /** "history" heads the page's own list and leaves details to the row link. */
+  variant?: "dashboard" | "history";
+  onDismissed?: () => void;
+}) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Saving finishes in the background (ADR-0028), so the server may not report
+  // the list yet when the row refreshes. Remember it, or the buttons come back.
+  const [savedTo, setSavedTo] = useState<LibraryList | null>(null);
+  const confirmedList = scan.confirmedList ?? savedTo;
   const title = scan.topCandidate?.title ?? "Untitled scan";
   const markedWrong = Boolean(scan.suggestionWrong);
   const href = scan.confirmedLibraryItemId
     ? `/library/${scan.confirmedLibraryItemId}`
     : `/scans/${scan.scanId}`;
-  const canDismiss =
-    !scan.confirmedList && DISMISSIBLE_STATUSES.has(scan.status);
-  const canConfirm =
-    !scan.confirmedList && CONFIRMABLE_STATUSES.has(scan.status);
+  const canDismiss = !confirmedList && DISMISSIBLE_STATUSES.has(scan.status);
+  const canConfirm = !confirmedList && CONFIRMABLE_STATUSES.has(scan.status);
   const isActive = ACTIVE_STATUSES.has(scan.status);
+  const Title = variant === "history" ? "h2" : "h3";
+  const showDetailsLink = !!confirmedList && variant === "dashboard";
   const candidateToConfirm =
     canConfirm && !markedWrong ? scan.topCandidate : null;
 
@@ -87,6 +100,7 @@ export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
         throw new Error(body.error?.message ?? "The match could not be saved.");
       }
       parseResponse(ConfirmScanResponseSchema, body);
+      setSavedTo(list);
       router.refresh();
     } catch (caught) {
       setError(
@@ -120,6 +134,7 @@ export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
         );
       }
       parseResponse(CancelScanResponseSchema, body);
+      onDismissed?.();
       router.refresh();
     } catch (caught) {
       setError(
@@ -147,7 +162,7 @@ export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
           tone={toneFor(scan.scanId)}
         />
         <div className="scan-row__title">
-          <h3>{title}</h3>
+          <Title>{title}</Title>
           <p>{scan.topCandidate?.artist ?? "No candidate yet"}</p>
         </div>
         <span
@@ -161,23 +176,27 @@ export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
             <Icon name="clock" size={14} />
           )}
           {scanStatusLabel(scan.status, {
-            confirmed: !!scan.confirmedList,
+            confirmed: !!confirmedList,
             suggestionWrong: scan.suggestionWrong,
           })}
         </span>
-        <time dateTime={scan.createdAt}>
+        <time dateTime={scan.createdAt} suppressHydrationWarning>
           {new Date(scan.createdAt).toLocaleDateString()}
         </time>
         <Icon name="chevronRight" size={18} />
       </Link>
-      {scan.confirmedList ? (
+      {confirmedList ? (
         <p className="scan-activity-item__confirmed" role="status">
-          <Icon name="check" size={14} /> Added to your {scan.confirmedList}
+          <Icon name="check" size={14} /> Added to your {confirmedList}
         </p>
       ) : null}
-      {markedWrong || canDismiss || scan.confirmedList ? (
-        <div className="scan-activity-item__actions">
-          {scan.confirmedList ? (
+      {showDetailsLink || (markedWrong && !confirmedList) || canDismiss ? (
+        <div
+          aria-label={`Actions for ${title}`}
+          className="scan-activity-item__actions"
+          role="group"
+        >
+          {showDetailsLink ? (
             <Link className="text-button" href={href}>
               View details <Icon name="arrowRight" size={14} />
             </Link>
@@ -195,7 +214,7 @@ export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
                 type="button"
               >
                 <Icon name="collection" size={14} />
-                {pending ? "Saving…" : "Add to collection"}
+                {pending ? "Saving…" : <AddLabel list="collection" />}
               </button>
               <button
                 className="text-button"
@@ -203,7 +222,7 @@ export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
                 onClick={() => addToList("wishlist")}
                 type="button"
               >
-                <Icon name="heart" size={14} /> Add to wishlist
+                <Icon name="heart" size={14} /> <AddLabel list="wishlist" />
               </button>
             </>
           ) : null}
@@ -231,6 +250,16 @@ export function ScanActivityRow({ scan }: { scan: ScanActivitySummary }) {
         </p>
       ) : null}
     </div>
+  );
+}
+
+/** Phones show only the list's name; the button is still named "Add to …". */
+function AddLabel({ list }: { list: LibraryList }) {
+  return (
+    <span>
+      <span className="scan-activity-item__add-to">Add to </span>
+      <span className="scan-activity-item__list">{list}</span>
+    </span>
   );
 }
 

@@ -485,7 +485,7 @@ test("confirms a scanned cover into the collection and tracks it through dashboa
     page.getByRole("heading", { name: "Automated Test Pressing" }),
   ).toBeVisible();
   await page.goto("/scans");
-  await page.locator(`a.scan-row[href="/scans/${finalScanId}"]`).click();
+  await page.locator(`[data-scan-id="${finalScanId}"] a.scan-row`).click();
   await expect(page).toHaveURL(/\/library\/[0-9a-f-]{36}$/);
 
   // A saved record can still be marked wrong from its batch review, and the

@@ -50,6 +50,13 @@ On the dashboard, the row and **View details** link under **Latest scans**
 open the saved record directly. A scan without a saved record opens its scan
 result page so the collector can check its status or review the match.
 
+Those rows and every row in the scan history (**Scans**) also let the collector
+add the match to the collection or wishlist, or dismiss it, without opening the
+scan. On a phone the three actions sit on one line as **Collection**,
+**Wishlist** and **Dismiss**. A scan dismissed in the history stays in place,
+marked "Dismissed", until the page is next opened, so the list does not move
+under the finger. Dismissing cannot be undone.
+
 A collector can also add an album without scanning it. Search suggestions on the
 dashboard, the album cards on **Discover**, every release on an artist's
 discography page, and an album's own page each offer **Collection** and

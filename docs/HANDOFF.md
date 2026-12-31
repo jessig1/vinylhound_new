@@ -2,9 +2,27 @@
 
 Updated 2026-12-31. Follow [AGENTS.md](../AGENTS.md#multi-agent-handoff).
 
+## Scan history actions handoff
+
+- **Uncommitted on `main`, no task ID.** Every row on `/scans` can now be added
+  to the collection or wishlist, or dismissed, in place; before, only the
+  dashboard's rows could. Both use
+  [`scan-activity-row.tsx`](../apps/web/src/app/dashboard/scan-activity-row.tsx);
+  phones get one line of bordered 44px buttons. See
+  [product behavior](PRODUCT.md#confirm-and-organize). No API or schema change.
+- The row now remembers a save until the worker links the record (ADR-0028);
+  before, a refresh in that gap brought the add buttons back.
+- Run: typecheck, ESLint, Prettier, 732 unit tests, and on a production build
+  (mobile and desktop Chromium) the new
+  [`scan-history`](../apps/web/e2e/scan-history.e2e.ts), scan-flow and
+  accessibility specs: 56 of 58, failing only on the dashboard `aria-expanded`
+  issue below. Not run: Firefox, WebKit, a physical phone, CI.
+- Not built: undoing a dismissal (the API cannot reverse it), and Dismiss on the
+  batch review page, which still offers "Wrong album" only.
+
 ## Star ratings handoff
 
-- **Uncommitted on `main`, no task ID assigned**, in the same checkout as the
+- **Committed on `main` in `05d5e01`, no task ID**, together with the
   add/remove work below. Rate an album 1 to 5 stars, and clear it, from a card on
   the collection and wishlist grids, a record's page, the shared album page and
   Discover (result cards, an artist's albums, an album's page), **without
@@ -13,11 +31,7 @@ Updated 2026-12-31. Follow [AGENTS.md](../AGENTS.md#multi-agent-handoff).
   [ADR-0038](decisions/0038-album-star-ratings.md), accepted for the data model
   (the maintainer chose "rate without saving"); its details are unreviewed. See
   [product behavior](PRODUCT.md#confirm-and-organize) and
-  [API](API.md#library-endpoints). The two pieces of work share edits in
-  `albums/[albumId]/page.tsx`, `discover/page.tsx`, `discover/artists/[artistId]/page.tsx`,
-  `discover/albums/[albumId]/page.tsx`, `globals.css`, `library.ts`,
-  `library-repository.ts`, `schema.integration.ts`, `compatibility.test.ts`,
-  `API.md` and `PRODUCT.md`, so commit them as separate tasks with `git add -p`.
+  [API](API.md#library-endpoints).
 - Migration 029 adds `library_items.rating` (kept for custom entries and
   records whose official album is hidden); migration 030 adds
   `core.album_ratings` and moves existing record ratings on linked albums up to
@@ -56,7 +70,7 @@ Updated 2026-12-31. Follow [AGENTS.md](../AGENTS.md#multi-agent-handoff).
 
 ## Discover recommendations handoff
 
-- **Uncommitted on `main`, no task ID**, on top of the star ratings above.
+- **Committed on `main` in `05d5e01`, no task ID**.
   Without a search, **Discover** shows six recommended albums, each with a "Why
   this?", a "Show more", and "Your ratings" and "Community favorites" as rows that
   open on click. The short-lived Ratings page is gone: `/ratings` redirects and
@@ -71,7 +85,7 @@ Updated 2026-12-31. Follow [AGENTS.md](../AGENTS.md#multi-agent-handoff).
   until then. Spotify returns no genres for albums; these are the artist's.
 - The former `discover/page.tsx` client page is now
   [`discover-search.tsx`](../apps/web/src/app/discover/discover-search.tsx),
-  **including the other agent's uncommitted edits**; `page.tsx` is a server
+  including the other agent's edits; `page.tsx` is a server
   component. Also shared: `globals.css`, `spotify-discovery.ts`,
   `library-repository.ts`, `schema.integration.ts`.
 - Run: typecheck (root and web), ESLint, Prettier, 732 unit tests,
@@ -82,26 +96,32 @@ Updated 2026-12-31. Follow [AGENTS.md](../AGENTS.md#multi-agent-handoff).
   above); accessibility failed only on the dashboard `aria-expanded` issue
   below, run just before the reserved community place was added. Screenshots
   with seeded community ratings looked right.
-- Not run: `npm run build`, CI, the full e2e matrix.
+- Not run: CI, the full e2e matrix. A production build passed on 2026-12-31.
 - C: was cleaned up with the maintainer's approval on 2026-12-30. The
   `.terraform` folders under `infra/terraform` were deleted, so run
   `terraform init` in a root before using it.
 
-## Favicon handoff
+## App icons handoff
 
-- **Uncommitted on `main`, no task ID**: `icon.svg`, `favicon.ico` and
-  `apple-icon.png` in `apps/web/src/app`. Checked on the dev server only. The web
-  manifest lists no icons yet.
+- **Committed on `main` in `42cb9cd` and `04b8e74`, no task ID**: favicon and iPhone icon in
+  `apps/web/src/app`, Android icons in `app-icons/`, listed by `manifest.ts`.
+  They are imported because `Dockerfile.web` does not copy `public/`.
+- `proxy.ts` now lets `/manifest.webmanifest` through signed out: browsers fetch
+  it without cookies, so production redirected it to sign-in.
+- Run: typecheck, ESLint, and a local production build of the whole tree
+  (passes). Served in production auth mode with placeholder keys, the manifest
+  and all icons return 200 signed out and `/discover` still redirects. Not
+  tried: installing on a phone, the container image.
 
 ## Add and remove from search handoff
 
-- **Uncommitted on `main`, no task ID assigned.** Add or remove an album from
+- **Committed on `main` in `05d5e01`, no task ID.** Add or remove an album from
   dashboard suggestions, **Discover** cards, every release on an artist's
   discography page, and an album's page; clicking an album still opens its
   details. An album's back link returns to where it was opened from (search
   results, discography, dashboard) via `?from=`, see
-  [`navigation.ts`](../apps/web/src/app/discover/navigation.ts). Review, assign
-  a task ID, and commit on a task branch. See
+  [`navigation.ts`](../apps/web/src/app/discover/navigation.ts). It has not been
+  reviewed. See
   [product behavior](PRODUCT.md#confirm-and-organize).
 - A Spotify `502` on an album click is now retried inside the provider
   ([`spotify-discovery.ts`](../packages/catalog/src/spotify-discovery.ts))

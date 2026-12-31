@@ -6,9 +6,8 @@ import { listScansForUser } from "@vinylhound/database";
 import { requireUserId } from "@/server/auth";
 import { getServerContext } from "@/server/context";
 
-import { CoverArt } from "../cover-art";
-import { scanStatusLabel } from "../scan-status";
 import { Icon } from "../ui";
+import { ScanHistoryList } from "./scan-history-list";
 
 export const dynamic = "force-dynamic";
 
@@ -27,51 +26,14 @@ export default async function ScansPage() {
         <div>
           <p className="section-kicker">Scan history</p>
           <h1>Recent scans</h1>
-          <p>Review matched albums and anything that still needs your eye.</p>
+          <p>Add matches to your collection or wishlist, or dismiss them.</p>
         </div>
         <Link className="primary-button" href="/scan">
           <Icon name="camera" size={18} /> New scan
         </Link>
       </header>
       {summaries.length ? (
-        <section className="scan-list scan-list--page">
-          {summaries.map((scan) => {
-            const title = scan.topCandidate?.title ?? "Untitled scan";
-            const href = `/scans/${scan.scanId}`;
-            return (
-              <Link
-                className="scan-row"
-                href={href}
-                id={scan.scanId}
-                key={scan.scanId}
-              >
-                <CoverArt
-                  image={
-                    scan.thumbnailImageId
-                      ? { scanId: scan.scanId, imageId: scan.thumbnailImageId }
-                      : null
-                  }
-                  title={title}
-                  tone={toneFor(scan.scanId)}
-                />
-                <div className="scan-row__title">
-                  <h2>{title}</h2>
-                  <p>{scan.topCandidate?.artist ?? "No candidate yet"}</p>
-                </div>
-                <span className={`status ${statusTone(scan.status)}`}>
-                  {scanStatusLabel(scan.status, {
-                    confirmed: !!scan.confirmedList,
-                    suggestionWrong: scan.suggestionWrong,
-                  })}
-                </span>
-                <time dateTime={scan.createdAt}>
-                  {new Date(scan.createdAt).toLocaleDateString()}
-                </time>
-                <Icon name="chevronRight" size={16} />
-              </Link>
-            );
-          })}
-        </section>
+        <ScanHistoryList scans={summaries} />
       ) : (
         <section className="library-empty">
           <span className="upload-card__icon">
@@ -86,31 +48,4 @@ export default async function ScansPage() {
       )}
     </main>
   );
-}
-
-function statusTone(status: string) {
-  if (status === "identified") return "status--success";
-  if (status === "failed" || status === "canceled") return "status--error";
-  return "status--review";
-}
-
-const tones = [
-  "blue",
-  "cream",
-  "sun",
-  "crosswalk",
-  "classroom",
-  "chrome",
-  "ocean",
-  "green",
-  "snow",
-  "red",
-  "rainbow",
-  "water",
-] as const;
-
-function toneFor(id: string) {
-  let value = 0;
-  for (const character of id) value = (value + character.charCodeAt(0)) % 997;
-  return tones[value % tones.length]!;
 }

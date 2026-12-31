@@ -3,7 +3,7 @@
 - Status: accepted for the data model (the maintainer chose it, 2026-12-30: rate
   an album without saving it, one rating per album independent of the library);
   the details below were written with the implementation and are unreviewed.
-  Implemented uncommitted on `main`.
+  Implemented on `main` in `05d5e01`.
 - Date: 2026-12-30
 - Amended by: [ADR-0039](0039-community-album-ratings.md) (decision 6: ratings
   are now aggregated anonymously)
