@@ -1,6 +1,6 @@
 # Session handoff
 
-Updated 2026-12-30. Follow [AGENTS.md](../AGENTS.md#multi-agent-handoff).
+Updated 2026-12-31. Follow [AGENTS.md](../AGENTS.md#multi-agent-handoff).
 
 ## Star ratings handoff
 
@@ -86,6 +86,12 @@ Updated 2026-12-30. Follow [AGENTS.md](../AGENTS.md#multi-agent-handoff).
 - C: was cleaned up with the maintainer's approval on 2026-12-30. The
   `.terraform` folders under `infra/terraform` were deleted, so run
   `terraform init` in a root before using it.
+
+## Favicon handoff
+
+- **Uncommitted on `main`, no task ID**: `icon.svg`, `favicon.ico` and
+  `apple-icon.png` in `apps/web/src/app`. Checked on the dev server only. The web
+  manifest lists no icons yet.
 
 ## Add and remove from search handoff
 
