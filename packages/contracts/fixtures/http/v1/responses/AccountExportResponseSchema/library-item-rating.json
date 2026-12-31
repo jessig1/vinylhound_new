@@ -1,0 +1,43 @@
+{
+  "frozenAt": "2026-12-30",
+  "origin": "ADR-0038: exported library items carry the user's own 1 to 5 rating, or null when the record is unrated. The field is optional so earlier exports, which carry none, must stay accepted.",
+  "value": {
+    "exportedAt": "2026-12-30T00:00:00.000Z",
+    "account": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "createdAt": "2026-08-01T00:00:00.000Z"
+    },
+    "batches": [],
+    "scans": [],
+    "images": [],
+    "attempts": [],
+    "confirmations": [],
+    "libraryItems": [
+      {
+        "id": "00000000-0000-4000-8000-000000000003",
+        "releaseId": "00000000-0000-4000-8000-000000000004",
+        "list": "collection",
+        "notes": null,
+        "confirmedFromScanId": null,
+        "favoritedAt": null,
+        "rating": 5,
+        "createdAt": "2026-12-30T00:00:00.000Z",
+        "updatedAt": "2026-12-30T00:00:00.000Z"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000005",
+        "releaseId": "00000000-0000-4000-8000-000000000006",
+        "list": "wishlist",
+        "notes": null,
+        "confirmedFromScanId": null,
+        "favoritedAt": null,
+        "rating": null,
+        "createdAt": "2026-12-30T00:00:00.000Z",
+        "updatedAt": "2026-12-30T00:00:00.000Z"
+      }
+    ],
+    "libraryCopies": [],
+    "playlists": [],
+    "playlistEntries": []
+  }
+}

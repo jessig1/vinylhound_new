@@ -33,6 +33,7 @@ const item: LibraryItemResult = {
   confirmedFromScanId: null,
   coverImage: null,
   favoritedAt: null,
+  rating: 4,
   createdAt: "2026-09-12T00:00:00.000Z",
   updatedAt: "2026-09-12T00:00:00.000Z",
 };
@@ -44,7 +45,7 @@ describe("library CSV", () => {
 
   it("quotes only the fields that need it and doubles embedded quotes", () => {
     expect(libraryCsvLine(item)).toBe(
-      '"Crosby, Stills & Nash",Déjà Vu,1970,Atlantic,"12"" Vinyl",US,collection,"Gatefold, ""first"" press\nsigned",2\r\n',
+      '"Crosby, Stills & Nash",Déjà Vu,1970,Atlantic,"12"" Vinyl",US,collection,"Gatefold, ""first"" press\nsigned",2,4\r\n',
     );
   });
 
@@ -62,8 +63,15 @@ describe("library CSV", () => {
         },
         copyCount: 0,
         list: "wishlist",
+        rating: null,
       }),
-    ).toBe('"Crosby, Stills & Nash",Déjà Vu,,,,,wishlist,,0\r\n');
+    ).toBe('"Crosby, Stills & Nash",Déjà Vu,,,,,wishlist,,0,\r\n');
+  });
+
+  it("leaves the rating empty for a record from before ratings existed", () => {
+    const unrated: LibraryItemResult = { ...item };
+    delete unrated.rating;
+    expect(libraryCsvLine(unrated).endsWith(",2,\r\n")).toBe(true);
   });
 
   it("leaves plain values untouched", () => {

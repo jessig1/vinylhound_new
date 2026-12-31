@@ -7,7 +7,7 @@ export default function PrivacyPage() {
         <div>
           <p className="section-kicker">VinylHound</p>
           <h1>Privacy notice</h1>
-          <p>Last updated September 29, 2026.</p>
+          <p>Last updated December 30, 2026.</p>
         </div>
       </header>
       <section className="privacy-notice">
@@ -47,13 +47,25 @@ export default function PrivacyPage() {
           accuracy counts combined across all users; those counts never include
           your album titles, photos, or image fingerprints.
         </p>
+        <p>
+          Your star ratings of albums are private: no one can see which albums
+          you rated or what you gave them. They also count, without your name or
+          any other identifier, toward community averages. An album&rsquo;s
+          community average is shown to everyone only once at least 5 people
+          have rated it, and shows only the average and how many people rated
+          it. To recommend albums and artists to you, we use your own ratings,
+          the albums you have saved, and those community averages. To do that we
+          send Spotify the identifiers and names of the albums, artists, and
+          genres involved, never your account details.
+        </p>
         <h2>Retention and your choices</h2>
         <p>
           Your data is retained while your account exists. From your account
           page, you can export your stored data or permanently delete your
           account. Deletion removes user-owned database records and attempts to
           remove associated image objects; shared catalog records remain because
-          they may be used by other people.
+          they may be used by other people. Deleting your account also removes
+          your ratings, so they stop counting toward community averages.
         </p>
         <h2>Security</h2>
         <p>

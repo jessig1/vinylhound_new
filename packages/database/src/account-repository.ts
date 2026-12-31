@@ -9,6 +9,7 @@ import {
 } from "./scan-repository.ts";
 import {
   accountDeletions,
+  albumRatings,
   batches,
   imageAssets,
   libraryCopies,
@@ -99,6 +100,7 @@ export async function getAccountExportForUser(
     userLibraryCopies,
     userPlaylists,
     userPlaylistEntries,
+    userAlbumRatings,
   ] = await Promise.all([
     coreDb
       .select()
@@ -113,6 +115,10 @@ export async function getAccountExportForUser(
       .select()
       .from(playlistEntries)
       .where(eq(playlistEntries.userId, input.userId)),
+    coreDb
+      .select()
+      .from(albumRatings)
+      .where(eq(albumRatings.userId, input.userId)),
   ]);
 
   const referencedLibraryItemIds = confirmationRows
@@ -212,6 +218,7 @@ export async function getAccountExportForUser(
       notes: item.notes,
       confirmedFromScanId: item.confirmedFromScanId,
       favoritedAt: item.favoritedAt ? item.favoritedAt.toISOString() : null,
+      rating: item.rating,
       createdAt: item.createdAt.toISOString(),
       updatedAt: item.updatedAt.toISOString(),
     })),
@@ -239,6 +246,14 @@ export async function getAccountExportForUser(
       libraryItemId: entry.libraryItemId,
       position: entry.position,
       createdAt: entry.createdAt.toISOString(),
+    })),
+    // The user's own album ratings (ADR-0038), including those of albums they
+    // never saved; a record's `rating` above is only one it keeps itself.
+    albumRatings: userAlbumRatings.map((rated) => ({
+      spotifyAlbumId: rated.spotifyAlbumId,
+      rating: rated.rating,
+      createdAt: rated.createdAt.toISOString(),
+      updatedAt: rated.updatedAt.toISOString(),
     })),
   };
 }

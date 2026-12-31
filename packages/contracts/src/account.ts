@@ -7,7 +7,11 @@ import {
   ImageMimeTypeSchema,
   ImageViewTypeSchema,
 } from "./upload.ts";
-import { LibraryListSchema, RecordConditionSchema } from "./library.ts";
+import {
+  LibraryListSchema,
+  LibraryRatingSchema,
+  RecordConditionSchema,
+} from "./library.ts";
 import { PLAYLIST_NAME_MAX_LENGTH } from "./playlist.ts";
 
 export const AccountExportScanSchema = z
@@ -95,6 +99,22 @@ export const AccountExportLibraryItemSchema = z
     notes: z.string().nullable(),
     confirmedFromScanId: z.string().uuid().nullable(),
     favoritedAt: z.string().datetime().nullable(),
+    // Plain optional: an export frozen before ratings existed has no such key
+    // (ADR-0022). The server always emits it, null when the record is unrated.
+    rating: LibraryRatingSchema.nullable().optional(),
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
+
+/**
+ * A rating the user gave a Spotify album directly (ADR-0038). It outlives any
+ * saved record of that album, so it is exported on its own.
+ */
+export const AccountExportAlbumRatingSchema = z
+  .object({
+    spotifyAlbumId: z.string().regex(/^[A-Za-z0-9]{22}$/),
+    rating: LibraryRatingSchema,
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
   })
@@ -159,6 +179,9 @@ export const AccountExportResponseSchema = z
     libraryCopies: z.array(AccountExportLibraryCopySchema),
     playlists: z.array(AccountExportPlaylistSchema),
     playlistEntries: z.array(AccountExportPlaylistEntrySchema),
+    // Plain optional: an export frozen before album ratings existed has no such
+    // key (ADR-0022). The server always emits it.
+    albumRatings: z.array(AccountExportAlbumRatingSchema).optional(),
   })
   .strict();
 

@@ -11,6 +11,11 @@ import {
   LibraryItemResultSchema,
   LibraryQuerySchema,
   MAX_LIBRARY_COPIES_PER_ITEM,
+  MAX_SAVED_ALBUM_LOOKUP,
+  SetSpotifyAlbumRatingSchema,
+  SpotifyAlbumRatingResponseSchema,
+  SpotifyAlbumRatingsQuerySchema,
+  SpotifyAlbumRatingsResponseSchema,
   UpdateLibraryCopySchema,
   UpdateLibraryItemSchema,
 } from "./library.ts";
@@ -119,6 +124,22 @@ describe("ConfirmScanRequestSchema", () => {
     expect(UpdateLibraryItemSchema.parse({ favorite: false })).toEqual({
       favorite: false,
     });
+  });
+
+  it("accepts a rating-only update from 1 to 5, and null to clear it", () => {
+    for (const rating of [1, 2, 3, 4, 5]) {
+      expect(UpdateLibraryItemSchema.parse({ rating })).toEqual({ rating });
+    }
+    // null is a deliberate "not rated", so it counts as a field to update.
+    expect(UpdateLibraryItemSchema.parse({ rating: null })).toEqual({
+      rating: null,
+    });
+  });
+
+  it("rejects a rating outside 1 to 5 or that is not a whole number", () => {
+    for (const rating of [0, 6, -1, 3.5, "4", true]) {
+      expect(() => UpdateLibraryItemSchema.parse({ rating })).toThrow();
+    }
   });
 
   it("requires a direct library update to change something", () => {
@@ -256,6 +277,25 @@ describe("LibraryItemResultSchema", () => {
       }),
     ).toThrow();
   });
+
+  it("reads a record with no rating key, a null rating, or a 1 to 5 rating (ADR-0038)", () => {
+    const base = { ...item, copyCount: 0, copies: [] };
+    // A response frozen before ratings existed carries no key at all.
+    expect(LibraryItemResultSchema.parse(base)).not.toHaveProperty("rating");
+    expect(
+      LibraryItemResultSchema.parse({ ...base, rating: null }),
+    ).toMatchObject({ rating: null });
+    expect(LibraryItemResultSchema.parse({ ...base, rating: 5 })).toMatchObject(
+      {
+        rating: 5,
+      },
+    );
+    for (const rating of [0, 6, 2.5]) {
+      expect(() =>
+        LibraryItemResultSchema.parse({ ...base, rating }),
+      ).toThrow();
+    }
+  });
 });
 
 describe("LibraryQuerySchema", () => {
@@ -363,5 +403,89 @@ describe("GetLibraryResponseSchema", () => {
       GetLibraryResponseSchema.safeParse({ list: "collection", items: [] })
         .success,
     ).toBe(false);
+  });
+});
+
+describe("Spotify album ratings (ADR-0038)", () => {
+  const albumId = "5bsWvIa3jrWZtWtcn58UBl";
+  const otherId = "0dKPDXJjDCBPlTWWyNJBBd";
+
+  it("accepts a rating from 1 to 5, and null to clear it", () => {
+    for (const rating of [1, 2, 3, 4, 5, null]) {
+      expect(SetSpotifyAlbumRatingSchema.parse({ rating })).toEqual({ rating });
+    }
+  });
+
+  it("requires the rating, and rejects anything outside 1 to 5 or any extra field", () => {
+    expect(() => SetSpotifyAlbumRatingSchema.parse({})).toThrow();
+    for (const rating of [0, 6, -1, 3.5, "4", true]) {
+      expect(() => SetSpotifyAlbumRatingSchema.parse({ rating })).toThrow();
+    }
+    expect(() =>
+      SetSpotifyAlbumRatingSchema.parse({ rating: 3, spotifyAlbumId: albumId }),
+    ).toThrow();
+  });
+
+  it("reads the album a rating was set for, rated or cleared", () => {
+    expect(
+      SpotifyAlbumRatingResponseSchema.parse({
+        spotifyAlbumId: albumId,
+        rating: 4,
+      }),
+    ).toEqual({ spotifyAlbumId: albumId, rating: 4 });
+    expect(
+      SpotifyAlbumRatingResponseSchema.parse({
+        spotifyAlbumId: albumId,
+        rating: null,
+      }).rating,
+    ).toBeNull();
+    expect(() =>
+      SpotifyAlbumRatingResponseSchema.parse({
+        spotifyAlbumId: "not-a-spotify-id",
+        rating: 4,
+      }),
+    ).toThrow();
+  });
+
+  it("asks about one page of Spotify album IDs", () => {
+    expect(
+      SpotifyAlbumRatingsQuerySchema.parse({ ids: [albumId] }).ids,
+    ).toEqual([albumId]);
+    expect(() => SpotifyAlbumRatingsQuerySchema.parse({ ids: [] })).toThrow();
+    expect(() =>
+      SpotifyAlbumRatingsQuerySchema.parse({ ids: ["short"] }),
+    ).toThrow();
+    const tooMany = Array.from(
+      { length: MAX_SAVED_ALBUM_LOOKUP + 1 },
+      () => albumId,
+    );
+    expect(() =>
+      SpotifyAlbumRatingsQuerySchema.parse({ ids: tooMany }),
+    ).toThrow();
+  });
+
+  it("lists only rated albums, each with a rating from 1 to 5", () => {
+    expect(SpotifyAlbumRatingsResponseSchema.parse({ ratings: [] })).toEqual({
+      ratings: [],
+    });
+    expect(
+      SpotifyAlbumRatingsResponseSchema.parse({
+        ratings: [
+          { spotifyAlbumId: albumId, rating: 4 },
+          { spotifyAlbumId: otherId, rating: 1 },
+        ],
+      }).ratings,
+    ).toHaveLength(2);
+    // An unrated album is absent, not listed with a null rating.
+    expect(() =>
+      SpotifyAlbumRatingsResponseSchema.parse({
+        ratings: [{ spotifyAlbumId: albumId, rating: null }],
+      }),
+    ).toThrow();
+    expect(() =>
+      SpotifyAlbumRatingsResponseSchema.parse({
+        ratings: [{ spotifyAlbumId: albumId, rating: 6 }],
+      }),
+    ).toThrow();
   });
 });

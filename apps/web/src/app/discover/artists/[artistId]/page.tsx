@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useParams, usePathname, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useState } from "react";
 
 import type { DiscoveryAlbum, DiscoveryArtist } from "@vinylhound/contracts";
 
@@ -12,15 +12,52 @@ import {
   DiscoveryUnavailableError,
   fetchDiscoveryArtist,
 } from "../../discovery-client";
+import {
+  AlbumRatingControl,
+  useSpotifyAlbumRatings,
+} from "../../album-ratings";
+import { backLink, withFrom } from "../../navigation";
+import { AlbumSaveControls, useSavedAlbums } from "../../saved-albums";
 
 export default function DiscoverArtistPage() {
+  return (
+    // useSearchParams needs a Suspense boundary, as on the search page.
+    <Suspense fallback={<DiscoverArtistFallback />}>
+      <DiscoverArtist />
+    </Suspense>
+  );
+}
+
+function DiscoverArtistFallback() {
+  return (
+    <main className="content-page discover-page">
+      <p className="field-help" role="status">
+        Loading artist…
+      </p>
+    </main>
+  );
+}
+
+function DiscoverArtist() {
   const params = useParams<{ artistId: string }>();
   const artistId = params.artistId;
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  // Back goes to the search results (or album) this artist was opened from.
+  const back = backLink(searchParams.get("from"));
+  // This page's own address, so an album opened from here leads back here.
+  const here = searchParams.size
+    ? `${pathname}?${searchParams.toString()}`
+    : pathname;
 
   const [artist, setArtist] = useState<DiscoveryArtist | null>(null);
   const [albums, setAlbums] = useState<DiscoveryAlbum[]>([]);
   const [pending, setPending] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // A whole discography is looked up in one go, in batches the hook splits.
+  const albumIds = albums.map((album) => album.id);
+  const saves = useSavedAlbums(albumIds);
+  const ratings = useSpotifyAlbumRatings(albumIds);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -54,8 +91,8 @@ export default function DiscoverArtistPage() {
 
   return (
     <main className="content-page discover-page">
-      <Link className="back-link" href="/discover">
-        <Icon name="arrowLeft" size={16} /> Back to search
+      <Link className="back-link" href={back.href}>
+        <Icon name="arrowLeft" size={16} /> {back.label}
       </Link>
 
       {pending ? (
@@ -111,30 +148,43 @@ export default function DiscoverArtistPage() {
               </div>
               <div className="discovery-grid">
                 {group.albums.map((album) => (
-                  <Link
-                    className="discovery-card"
-                    href={`/discover/albums/${album.id}`}
-                    key={album.id}
-                  >
-                    <DiscoveryArt
-                      id={album.id}
+                  <div className="discovery-album" key={album.id}>
+                    <Link
+                      className="discovery-card"
+                      href={withFrom(`/discover/albums/${album.id}`, here)}
+                    >
+                      <DiscoveryArt
+                        id={album.id}
+                        title={album.title}
+                        url={album.coverUrl}
+                      />
+                      <span className="discovery-card__body">
+                        <strong>{album.title}</strong>
+                        <small className="discovery-card__meta">
+                          {[
+                            album.releaseYear?.toString(),
+                            album.totalTracks
+                              ? `${album.totalTracks} tracks`
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </small>
+                      </span>
+                    </Link>
+                    <AlbumRatingControl
+                      albumId={album.id}
+                      ratings={ratings}
                       title={album.title}
-                      url={album.coverUrl}
+                      variant="compact"
                     />
-                    <span className="discovery-card__body">
-                      <strong>{album.title}</strong>
-                      <small className="discovery-card__meta">
-                        {[
-                          album.releaseYear?.toString(),
-                          album.totalTracks
-                            ? `${album.totalTracks} tracks`
-                            : null,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </small>
-                    </span>
-                  </Link>
+                    <AlbumSaveControls
+                      albumId={album.id}
+                      saves={saves}
+                      title={album.title}
+                      variant="card"
+                    />
+                  </div>
                 ))}
               </div>
             </section>

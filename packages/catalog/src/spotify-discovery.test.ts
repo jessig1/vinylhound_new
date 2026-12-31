@@ -43,6 +43,11 @@ const kindOfBlueAlbum = {
   },
 };
 
+/** `GET /artists?ids=`, which fills in the genres of the albums on hand. */
+function isGenreLookup(url: string) {
+  return new URL(url).pathname.endsWith("/artists");
+}
+
 function createProvider(
   handler: (url: string, init?: RequestInit) => Response | Promise<Response>,
   overrides: Partial<SpotifyDiscoveryOptions> = {},
@@ -58,6 +63,8 @@ function createProvider(
       calls.push(url);
       return handler(url, init);
     }) as typeof fetch,
+    // Tests must not sit through the real back-off between retries.
+    retryDelayMs: 0,
     ...overrides,
   });
   return { provider, calls };
@@ -447,6 +454,87 @@ describe("createSpotifyDiscovery", () => {
     expect((failure as Error).message).toContain("503");
     expect((failure as Error).message).toContain("Service temporarily down");
   });
+
+  describe("transient failures", () => {
+    const apiCalls = (calls: string[]) =>
+      calls.filter((url) => url !== TOKEN_URL);
+
+    it("retries a 5xx and returns the answer once Spotify recovers", async () => {
+      let attempts = 0;
+      const { provider, calls } = createProvider((url) => {
+        if (url === TOKEN_URL) return jsonResponse(tokenBody);
+        attempts += 1;
+        return attempts < 3
+          ? jsonResponse({ error: { message: "Bad gateway" } }, 502)
+          : jsonResponse({ artists: { items: [milesArtist] } });
+      });
+
+      const results = await provider.search({
+        query: "miles",
+        type: "artist",
+        userId,
+      });
+
+      expect(results.artists).toHaveLength(1);
+      expect(apiCalls(calls)).toHaveLength(3);
+    });
+
+    it("retries a dropped connection or timeout", async () => {
+      let attempts = 0;
+      const { provider, calls } = createProvider((url) => {
+        if (url === TOKEN_URL) return jsonResponse(tokenBody);
+        attempts += 1;
+        if (attempts === 1) throw new TypeError("fetch failed");
+        return jsonResponse({ artists: { items: [milesArtist] } });
+      });
+
+      const results = await provider.search({
+        query: "miles",
+        type: "artist",
+        userId,
+      });
+
+      expect(results.artists).toHaveLength(1);
+      expect(apiCalls(calls)).toHaveLength(2);
+    });
+
+    it("gives up after maxRetries and reports the last failure", async () => {
+      const { provider, calls } = createProvider(
+        (url) =>
+          url === TOKEN_URL
+            ? jsonResponse(tokenBody)
+            : jsonResponse({ error: { message: "Still down" } }, 503),
+        { maxRetries: 1 },
+      );
+
+      const failure = await provider
+        .search({ query: "miles", type: "artist", userId })
+        .catch((error: unknown) => error);
+
+      expect(failure).toMatchObject({
+        category: "provider_unavailable",
+        retryable: true,
+      });
+      expect((failure as Error).message).toContain("Still down");
+      expect(apiCalls(calls)).toHaveLength(2);
+    });
+
+    it("does not retry a rate limit, a rejection or an unknown album", async () => {
+      for (const status of [429, 403, 404]) {
+        const { provider, calls } = createProvider((url) =>
+          url === TOKEN_URL
+            ? jsonResponse(tokenBody)
+            : jsonResponse({ error: { message: "no" } }, status),
+        );
+
+        await provider
+          .getAlbum({ albumId: "1weenld61qoidwYuZ1GESA", userId })
+          .catch(() => undefined);
+
+        expect(apiCalls(calls), `status ${status}`).toHaveLength(1);
+      }
+    });
+  });
 });
 
 const surrenderAlbum = {
@@ -459,8 +547,11 @@ const surrenderAlbum = {
   total_tracks: 12,
 };
 
+/** Requests to the API other than tokens and genre lookups, which have their own tests. */
 function apiCalls(calls: string[]) {
-  return calls.filter((url) => url !== TOKEN_URL).map((url) => new URL(url));
+  return calls
+    .filter((url) => url !== TOKEN_URL && !isGenreLookup(url))
+    .map((url) => new URL(url));
 }
 
 describe("createSpotifyDiscovery shared album cache", () => {
@@ -670,14 +761,20 @@ describe("createSpotifyDiscovery shared album cache", () => {
   });
 
   it("falls back to one request per album when the batch endpoint fails", async () => {
-    const { provider, calls } = createProvider((url) => {
-      if (url === TOKEN_URL) return jsonResponse(tokenBody);
-      const { pathname } = new URL(url);
-      if (pathname === "/v1/albums") return jsonResponse({}, 502);
-      return jsonResponse(
-        pathname.endsWith(surrenderAlbum.id) ? surrenderAlbum : kindOfBlueAlbum,
-      );
-    });
+    const { provider, calls } = createProvider(
+      (url) => {
+        if (url === TOKEN_URL) return jsonResponse(tokenBody);
+        const { pathname } = new URL(url);
+        if (pathname === "/v1/albums") return jsonResponse({}, 502);
+        return jsonResponse(
+          pathname.endsWith(surrenderAlbum.id)
+            ? surrenderAlbum
+            : kindOfBlueAlbum,
+        );
+      },
+      // This is about the fallback, not the retry that precedes it.
+      { maxRetries: 0 },
+    );
     const result = await provider.getAlbumSummaries({
       albumIds: [kindOfBlueAlbum.id, surrenderAlbum.id],
       maxFetches: 20,
@@ -704,5 +801,83 @@ describe("createSpotifyDiscovery shared album cache", () => {
         userId,
       }),
     ).rejects.toMatchObject({ category: "not_configured" });
+  });
+});
+
+describe("createSpotifyDiscovery album genres", () => {
+  const spotify = (url: string) => {
+    if (url === TOKEN_URL) return jsonResponse(tokenBody);
+    const { pathname, searchParams } = new URL(url);
+    if (pathname.endsWith("/artists")) {
+      const ids = searchParams.get("ids")?.split(",") ?? [];
+      return jsonResponse({
+        artists: ids.map((id) => (id === milesArtist.id ? milesArtist : null)),
+      });
+    }
+    if (pathname.endsWith("/search")) {
+      return jsonResponse({ albums: { items: [kindOfBlueAlbum] } });
+    }
+    if (pathname.endsWith("/albums")) {
+      return jsonResponse({ albums: [kindOfBlueAlbum] });
+    }
+    return jsonResponse({ ...kindOfBlueAlbum, genres: [] });
+  };
+  const lookups = (calls: string[]) =>
+    calls.filter((url) => url !== TOKEN_URL && isGenreLookup(url));
+
+  it("gives albums their artist's genres and looks each artist up once", async () => {
+    const { provider, calls } = createProvider(spotify);
+
+    const found = await provider.search({
+      query: "kind of blue",
+      type: "album",
+      userId,
+    });
+    const detail = await provider.getAlbum({
+      albumId: kindOfBlueAlbum.id,
+      userId,
+    });
+
+    expect(found.albums[0]?.genres).toEqual(["jazz", "bebop"]);
+    expect(detail.genres).toEqual(["jazz", "bebop"]);
+    expect(lookups(calls)).toHaveLength(1);
+  });
+
+  it("adds genres to summaries only when asked", async () => {
+    const { provider, calls } = createProvider(spotify);
+    const ask = (includeGenres?: boolean) =>
+      provider.getAlbumSummaries({
+        albumIds: [kindOfBlueAlbum.id],
+        maxFetches: 5,
+        includeGenres,
+        userId,
+      });
+
+    expect((await ask()).albums[0]).not.toHaveProperty("genres");
+    expect(lookups(calls)).toHaveLength(0);
+    expect((await ask(true)).albums[0]?.genres).toEqual(["jazz", "bebop"]);
+  });
+
+  it("still answers without genres when the lookup fails, and waits before retrying", async () => {
+    let clock = 0;
+    let down = true;
+    const { provider, calls } = createProvider(
+      (url) =>
+        down && url !== TOKEN_URL && isGenreLookup(url)
+          ? jsonResponse({ error: { status: 429 } }, 429)
+          : spotify(url),
+      { now: () => clock },
+    );
+    const genres = async (query: string) =>
+      (await provider.search({ query, type: "album", userId })).albums[0]
+        ?.genres;
+
+    expect(await genres("one")).toBeUndefined();
+    down = false;
+    expect(await genres("two")).toBeUndefined();
+    expect(lookups(calls)).toHaveLength(1);
+
+    clock = 60_001;
+    expect(await genres("three")).toEqual(["jazz", "bebop"]);
   });
 });

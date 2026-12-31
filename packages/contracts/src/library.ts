@@ -61,6 +61,20 @@ export type LibraryQuery = z.infer<typeof LibraryQuerySchema>;
 export const FavoritesQuerySchema = z.object(LibraryFilterShape).strict();
 export type FavoritesQuery = z.infer<typeof FavoritesQuerySchema>;
 
+export const LIBRARY_RATING_MIN = 1;
+export const LIBRARY_RATING_MAX = 5;
+
+/**
+ * A star rating: a whole number from 1 to 5. "Not rated" is `null` where a
+ * field is nullable, never 0, so a stored value is always a deliberate choice
+ * (ADR-0038).
+ */
+export const LibraryRatingSchema = z
+  .number()
+  .int()
+  .min(LIBRARY_RATING_MIN)
+  .max(LIBRARY_RATING_MAX);
+
 export const RecordConditionSchema = z.enum([
   "mint",
   "near_mint",
@@ -317,6 +331,10 @@ export const LibraryItemResultSchema = z
     // A favorite belongs to the saved relationship, whichever list it is in,
     // and disappears with the record rather than outliving it.
     favoritedAt: z.string().datetime().nullable(),
+    // The user's own 1 to 5 star rating of this record, or null when unrated.
+    // Private to the user, like notes. Plain optional so a response frozen
+    // before it existed still round-trips (ADR-0022); the server always sends it.
+    rating: LibraryRatingSchema.nullable().optional(),
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
   })
@@ -359,13 +377,18 @@ export const UpdateLibraryItemSchema = z
     // favorited record keeps its original `favoritedAt`, and `false` on an
     // unfavorited one is a no-op, so a double-tap converges either way.
     favorite: z.boolean().optional(),
+    // Rate (1 to 5) or clear (`null`) the record. Idempotent by value: sending
+    // the rating a record already has changes nothing, and `null` on an
+    // unrated record is a no-op. Omit it to leave the rating alone.
+    rating: LibraryRatingSchema.nullable().optional(),
   })
   .strict()
   .superRefine((value, context) => {
     if (
       value.list === undefined &&
       value.notes === undefined &&
-      value.favorite === undefined
+      value.favorite === undefined &&
+      value.rating === undefined
     ) {
       context.addIssue({
         code: "custom",
@@ -408,6 +431,99 @@ export const DeleteLibraryItemResponseSchema = z
   })
   .strict();
 
+/** Spotify albums one `GET /library/spotify-albums` may ask about: a results page. */
+export const MAX_SAVED_ALBUM_LOOKUP = 50;
+
+/**
+ * Which of these Spotify albums the caller has already saved. The browser sends
+ * `?ids=<id>,<id>` for the albums on screen; the schema validates the split list.
+ */
+export const SavedSpotifyAlbumsQuerySchema = z
+  .object({
+    ids: z.array(DiscoveryIdSchema).min(1).max(MAX_SAVED_ALBUM_LOOKUP),
+  })
+  .strict();
+
+/**
+ * One row per saved record. A Spotify album with no row has not been saved; one
+ * with several rows has more than one pressing saved. `copyCount` lets a caller
+ * say what removing a record takes with it.
+ */
+export const SavedSpotifyAlbumsResponseSchema = z
+  .object({
+    saved: z
+      .array(
+        z
+          .object({
+            spotifyAlbumId: DiscoveryIdSchema,
+            itemId: z.string().uuid(),
+            list: LibraryListSchema,
+            copyCount: z.number().int().min(0),
+          })
+          .strict(),
+      )
+      .max(250),
+  })
+  .strict();
+
+/**
+ * Most albums one user may have rated directly (ADR-0038). A rating is private
+ * to its owner, but the table that holds it should not grow without bound
+ * because a script rated 22-character strings.
+ */
+export const MAX_ALBUM_RATINGS_PER_USER = 10_000;
+
+/**
+ * Rates a Spotify album, saved or not (ADR-0038): `PUT /ratings/spotify-albums/
+ * {albumId}`. The rating is the user's own, one per album however many
+ * pressings they hold. `null` clears it; sending the stored value again changes
+ * nothing, so the request is idempotent by value.
+ */
+export const SetSpotifyAlbumRatingSchema = z
+  .object({ rating: LibraryRatingSchema.nullable() })
+  .strict();
+
+export const SpotifyAlbumRatingResponseSchema = z
+  .object({
+    spotifyAlbumId: DiscoveryIdSchema,
+    rating: LibraryRatingSchema.nullable(),
+  })
+  .strict();
+
+/**
+ * The ratings the caller has given these Spotify albums. The browser sends
+ * `?ids=<id>,<id>` for the albums on screen; the schema validates the split
+ * list.
+ */
+export const SpotifyAlbumRatingsQuerySchema = z
+  .object({
+    ids: z.array(DiscoveryIdSchema).min(1).max(MAX_SAVED_ALBUM_LOOKUP),
+  })
+  .strict();
+
+/** Only rated albums are listed; an album that is absent has no rating. */
+export const SpotifyAlbumRatingsResponseSchema = z
+  .object({
+    ratings: z
+      .array(
+        z
+          .object({
+            spotifyAlbumId: DiscoveryIdSchema,
+            rating: LibraryRatingSchema,
+          })
+          .strict(),
+      )
+      .max(MAX_SAVED_ALBUM_LOOKUP),
+  })
+  .strict();
+
+export type SetSpotifyAlbumRating = z.infer<typeof SetSpotifyAlbumRatingSchema>;
+export type SpotifyAlbumRatingResponse = z.infer<
+  typeof SpotifyAlbumRatingResponseSchema
+>;
+export type SpotifyAlbumRatingsResponse = z.infer<
+  typeof SpotifyAlbumRatingsResponseSchema
+>;
 export type AddLibraryItem = z.infer<typeof AddLibraryItemSchema>;
 export type UpdateLibraryItem = z.infer<typeof UpdateLibraryItemSchema>;
 export type UpdateLibraryItemResponse = z.infer<
@@ -416,6 +532,13 @@ export type UpdateLibraryItemResponse = z.infer<
 export type DeleteLibraryItemResponse = z.infer<
   typeof DeleteLibraryItemResponseSchema
 >;
+export type SavedSpotifyAlbumsQuery = z.infer<
+  typeof SavedSpotifyAlbumsQuerySchema
+>;
+export type SavedSpotifyAlbumsResponse = z.infer<
+  typeof SavedSpotifyAlbumsResponseSchema
+>;
+export type SavedSpotifyAlbum = SavedSpotifyAlbumsResponse["saved"][number];
 export type RecordCondition = z.infer<typeof RecordConditionSchema>;
 export type CopyDetailsInput = z.infer<typeof CopyDetailsInputSchema>;
 export type LibraryCopy = z.infer<typeof LibraryCopySchema>;

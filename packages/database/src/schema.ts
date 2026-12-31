@@ -14,7 +14,9 @@ import {
   jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   real,
+  smallint,
   text,
   timestamp,
   uniqueIndex,
@@ -707,6 +709,9 @@ export const libraryItems = pgTable(
     // A favorite is an attribute of this saved relationship, not a third
     // list (ADR-0021): set in either list, cleared with the row.
     favoritedAt: timestamp("favorited_at", { withTimezone: true }),
+    // The user's own star rating, 1 to 5, or null when unrated (migration 029,
+    // ADR-0038). Private to the user and removed with the record.
+    rating: smallint("rating"),
     // Superseded by `albums.spotifyAlbumId` (migration 028, ADR-0037): the
     // official album is now shared by every user of the album, and its content
     // is cached rather than stored per user. Migration 028 empties
@@ -743,12 +748,53 @@ export const libraryItems = pgTable(
       .on(table.userId, table.favoritedAt)
       .where(sql`${table.favoritedAt} is not null`),
     check(
+      "library_items_rating_check",
+      sql`${table.rating} is null or ${table.rating} between 1 and 5`,
+    ),
+    check(
       "library_items_notes_length_check",
       sql`${table.notes} is null or char_length(${table.notes}) <= 2000`,
     ),
     check(
       "library_items_confirmed_release_check",
       sql`${table.confirmedRelease} is null or jsonb_typeof(${table.confirmedRelease}) = 'object'`,
+    ),
+  ],
+);
+
+/**
+ * A user's own 1 to 5 rating of a Spotify album, saved or not (migration 030,
+ * ADR-0038). Keyed by the Spotify album ID, the one identity a Discover album has
+ * before it is saved; a saved record reads it through its album's verified link.
+ * Private to the user and removed with the account.
+ */
+export const albumRatings = pgTable(
+  "album_ratings",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    spotifyAlbumId: varchar("spotify_album_id", { length: 22 }).notNull(),
+    rating: smallint("rating").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.spotifyAlbumId] }),
+    // Serves the community averages, which group every user's ratings by album
+    // (migration 031, ADR-0039).
+    index("album_ratings_spotify_album_id_idx").on(
+      table.spotifyAlbumId,
+      table.rating,
+    ),
+    check("album_ratings_rating_check", sql`${table.rating} between 1 and 5`),
+    check(
+      "album_ratings_spotify_album_id_check",
+      sql`${table.spotifyAlbumId} ~ '^[A-Za-z0-9]{22}$'`,
     ),
   ],
 );

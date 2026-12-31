@@ -43,3 +43,5 @@ ADRs capture decisions that are expensive to reverse or easy to forget. Use the 
 - [ADR-0035: Scan outcome signals and accuracy views](0035-scan-outcome-signals.md)
 - [ADR-0036: Official album artwork for saved records; the user's photos stay on the record's profile](0036-official-album-artwork.md)
 - [ADR-0037: Saved records link to one shared official album; Spotify content is cached, not stored](0037-shared-official-albums.md)
+- [ADR-0038: A star rating belongs to the album, one per user, saved or not](0038-album-star-ratings.md)
+- [ADR-0039: Community averages are anonymous and need five raters; recommendations combine taste, genre and community](0039-community-album-ratings.md)

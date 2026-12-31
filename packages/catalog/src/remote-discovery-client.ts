@@ -173,6 +173,7 @@ export function createRemoteDiscoveryClient(
         ids: [...new Set(input.albumIds)].join(","),
         maxFetches: String(input.maxFetches),
       });
+      if (input.includeGenres) params.set("includeGenres", "true");
       const payload = await call(
         `/internal/v1/discovery/albums?${params.toString()}`,
         input.userId,

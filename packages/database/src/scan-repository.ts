@@ -31,6 +31,7 @@ import {
 
 export type DatabaseCommandErrorCode =
   | "account_deleting"
+  | "album_rating_limit"
   | "batch_scan_limit"
   | "conflict"
   | "invalid_cursor"

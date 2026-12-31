@@ -56,6 +56,20 @@ export function LibraryGrid({
     ),
   );
 
+  // A rating belongs to the album (ADR-0038), so rating one record also rates
+  // every other record of the same Spotify album on this page.
+  function keepRatingsInStep(rated: LibraryItemResult, rating: number | null) {
+    setItems((current) =>
+      current.map((item) =>
+        item.id === rated.id ||
+        (rated.officialAlbumId &&
+          item.officialAlbumId === rated.officialAlbumId)
+          ? { ...item, rating }
+          : item,
+      ),
+    );
+  }
+
   async function showMore() {
     if (!cursor || loading) return;
     setLoading(true);
@@ -91,7 +105,11 @@ export function LibraryGrid({
     <>
       <section className="album-grid album-grid--library" aria-label={label}>
         {items.map((item) => (
-          <LibraryAlbumCard item={item} key={item.id} />
+          <LibraryAlbumCard
+            item={item}
+            key={item.id}
+            onRated={keepRatingsInStep}
+          />
         ))}
       </section>
       <p aria-live="polite" className="visually-hidden">

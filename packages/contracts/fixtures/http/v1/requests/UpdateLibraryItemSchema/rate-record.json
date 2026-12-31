@@ -1,0 +1,7 @@
+{
+  "frozenAt": "2026-12-30",
+  "origin": "Sent by the star rating control on a saved record (migration 029, ADR-0038, 2026-12-30). Idempotent by value: rating a record the rating it already has changes nothing, so a repeat is the same body.",
+  "value": {
+    "rating": 4
+  }
+}

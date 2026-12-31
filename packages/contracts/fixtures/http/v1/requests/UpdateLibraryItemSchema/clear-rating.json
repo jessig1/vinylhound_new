@@ -1,0 +1,7 @@
+{
+  "frozenAt": "2026-12-30",
+  "origin": "Sent by the star rating control's clear action (migration 029, ADR-0038, 2026-12-30). A null rating means 'not rated'; clearing an unrated record is a no-op.",
+  "value": {
+    "rating": null
+  }
+}

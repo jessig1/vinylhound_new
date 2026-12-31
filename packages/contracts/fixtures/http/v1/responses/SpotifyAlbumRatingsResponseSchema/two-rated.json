@@ -1,0 +1,10 @@
+{
+  "frozenAt": "2026-12-30",
+  "origin": "Emitted by GET /ratings/spotify-albums?ids=... (ADR-0038, 2026-12-30): only the requested albums the user has rated; one of the three requested albums was unrated and is absent.",
+  "value": {
+    "ratings": [
+      { "spotifyAlbumId": "4sb0eMpDn3upAFfyi4q2rw", "rating": 5 },
+      { "spotifyAlbumId": "0ETFjACtuP2ADo6LFhL6HN", "rating": 2 }
+    ]
+  }
+}

@@ -4,21 +4,15 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 
-import {
-  parseResponse,
-  PlaceLibraryReleaseResponseSchema,
-  type DiscoveryAlbum,
-  type DiscoveryArtist,
-  type LibraryList,
-} from "@vinylhound/contracts";
+import type { DiscoveryAlbum, DiscoveryArtist } from "@vinylhound/contracts";
 
 import { DiscoveryArt } from "../discover/discovery-art";
 import {
   DiscoveryUnavailableError,
-  fetchDiscoveryAlbum,
   searchDiscovery,
 } from "../discover/discovery-client";
-import { toPlacement } from "../discover/save-to-library";
+import { withFrom } from "../discover/navigation";
+import { AlbumSaveControls, useSavedAlbums } from "../discover/saved-albums";
 import { Icon } from "../ui";
 
 const DEBOUNCE_MS = 300;
@@ -32,9 +26,9 @@ const noSuggestions: Suggestions = { artists: [], albums: [] };
 
 /**
  * Suggests artists and albums as the user types. An artist opens its
- * discography; an album can be saved to either list without leaving the
- * dashboard, or opened for its full detail. Enter and the footer link hand
- * off to `/discover`, which owns the complete results page.
+ * discography; an album can be added to or removed from either list without
+ * leaving the dashboard, or opened for its full detail. Enter and the footer
+ * link hand off to `/discover`, which owns the complete results page.
  */
 export function DashboardSearch() {
   const router = useRouter();
@@ -47,9 +41,7 @@ export function DashboardSearch() {
   const [results, setResults] = useState<Suggestions>(noSuggestions);
   const [searchedFor, setSearchedFor] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [saving, setSaving] = useState<Record<string, LibraryList>>({});
-  const [saved, setSaved] = useState<Record<string, LibraryList>>({});
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const saves = useSavedAlbums(results.albums.map((album) => album.id));
 
   const trimmed = query.trim();
 
@@ -116,47 +108,6 @@ export function DashboardSearch() {
     if (!trimmed) return;
     setOpen(false);
     router.push(`/discover?q=${encodeURIComponent(trimmed)}`);
-  }
-
-  async function save(album: DiscoveryAlbum, list: LibraryList) {
-    if (saving[album.id]) return;
-    setSaving((current) => ({ ...current, [album.id]: list }));
-    setSaveError(null);
-    try {
-      // Search results omit label and barcode; the album page carries them.
-      const detail = await fetchDiscoveryAlbum(album.id);
-      const response = await fetch("/api/v1/library", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(toPlacement(detail, list)),
-      });
-      const body = (await response.json().catch(() => ({}))) as {
-        error?: { message?: string };
-      };
-      if (!response.ok) {
-        throw new Error(
-          body.error?.message ?? "The record could not be saved.",
-        );
-      }
-      const placed = parseResponse(PlaceLibraryReleaseResponseSchema, body);
-      setSaved((current) => ({
-        ...current,
-        [album.id]: placed.libraryItem.list,
-      }));
-      router.refresh();
-    } catch (caught) {
-      setSaveError(
-        caught instanceof Error
-          ? caught.message
-          : "The record could not be saved.",
-      );
-    } finally {
-      setSaving((current) => {
-        const next = { ...current };
-        delete next[album.id];
-        return next;
-      });
-    }
   }
 
   const showPanel = open && trimmed.length >= MIN_QUERY_LENGTH;
@@ -229,7 +180,10 @@ export function DashboardSearch() {
               {results.artists.map((artist) => (
                 <Link
                   className="dash-suggest__row"
-                  href={`/discover/artists/${artist.id}`}
+                  href={withFrom(
+                    `/discover/artists/${artist.id}`,
+                    "/dashboard",
+                  )}
                   key={artist.id}
                   onClick={() => setOpen(false)}
                 >
@@ -258,14 +212,15 @@ export function DashboardSearch() {
           {results.albums.length ? (
             <>
               <p className="dash-suggest__group">Albums</p>
-              {results.albums.map((album) => {
-                const savedTo = saved[album.id];
-                const savingTo = saving[album.id];
-                return (
-                  <div className="dash-suggest__row" key={album.id}>
+              {results.albums.map((album) => (
+                <div className="dash-suggest__album" key={album.id}>
+                  <div className="dash-suggest__row">
                     <Link
                       className="dash-suggest__main"
-                      href={`/discover/albums/${album.id}`}
+                      href={withFrom(
+                        `/discover/albums/${album.id}`,
+                        "/dashboard",
+                      )}
                       onClick={() => setOpen(false)}
                     >
                       <span className="dash-suggest__art">
@@ -284,45 +239,21 @@ export function DashboardSearch() {
                         </small>
                       </span>
                     </Link>
-                    {savedTo ? (
-                      <span className="dash-suggest__saved" role="status">
-                        <Icon name="check" size={14} />
-                        {savedTo === "collection"
-                          ? "In collection"
-                          : "On wishlist"}
-                      </span>
-                    ) : (
-                      <span className="dash-suggest__actions">
-                        <button
-                          aria-label={`Add ${album.title} to collection`}
-                          disabled={savingTo !== undefined}
-                          onClick={() => void save(album, "collection")}
-                          type="button"
-                        >
-                          <Icon name="collection" size={14} />
-                          {savingTo === "collection" ? "Saving…" : "Collection"}
-                        </button>
-                        <button
-                          aria-label={`Add ${album.title} to wishlist`}
-                          disabled={savingTo !== undefined}
-                          onClick={() => void save(album, "wishlist")}
-                          type="button"
-                        >
-                          <Icon name="heart" size={14} />
-                          {savingTo === "wishlist" ? "Saving…" : "Wishlist"}
-                        </button>
-                      </span>
-                    )}
+                    <AlbumSaveControls
+                      albumId={album.id}
+                      saves={saves}
+                      title={album.title}
+                      variant="compact"
+                    />
                   </div>
-                );
-              })}
+                  {saves.errors[album.id] ? (
+                    <p className="dash-suggest__error" role="alert">
+                      {saves.errors[album.id]}
+                    </p>
+                  ) : null}
+                </div>
+              ))}
             </>
-          ) : null}
-
-          {saveError ? (
-            <p className="dash-suggest__error" role="alert">
-              {saveError}
-            </p>
           ) : null}
 
           {hasResults ? (

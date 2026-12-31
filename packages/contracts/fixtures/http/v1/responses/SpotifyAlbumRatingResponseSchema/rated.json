@@ -1,0 +1,8 @@
+{
+  "frozenAt": "2026-12-30",
+  "origin": "Emitted by PUT /ratings/spotify-albums/{albumId} (ADR-0038, 2026-12-30): the album and the rating the server now holds for it, null once cleared. The rating control reads it back to settle on the stored value.",
+  "value": {
+    "spotifyAlbumId": "4sb0eMpDn3upAFfyi4q2rw",
+    "rating": 5
+  }
+}

@@ -1,5 +1,6 @@
 export * from "./database.ts";
 export * from "./account-repository.ts";
+export * from "./album-rating-repository.ts";
 export * from "./album-repository.ts";
 export * from "./analysis-repository.ts";
 export * from "./confirmation-processing-repository.ts";

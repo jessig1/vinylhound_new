@@ -18,6 +18,7 @@ import { LibraryItemActions } from "../../library-item-actions";
 import { LibraryNotesEditor } from "../../library-notes-editor";
 import { uncheckedOfficialMatchIds } from "../../official-match-ids";
 import { OfficialMatchResolver } from "../../official-match-resolver";
+import { RatingControl } from "../../rating-control";
 import { Icon } from "../../ui";
 import {
   LibraryItemDiscoveryProvider,
@@ -239,6 +240,7 @@ export default async function LibraryItemPage({
                     </ManageSection>
                   </ManageRecord>
                 </div>
+                <RatingControl itemId={item.id} rating={item.rating} />
                 <LibraryListSwitch
                   copyCount={item.copyCount}
                   itemId={item.id}

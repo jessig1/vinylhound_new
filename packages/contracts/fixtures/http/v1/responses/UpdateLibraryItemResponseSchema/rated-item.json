@@ -1,0 +1,36 @@
+{
+  "frozenAt": "2026-12-30",
+  "origin": "Emitted by PATCH /library/{itemId} once records carry a rating (migration 029, ADR-0038, 2026-12-30): the saved record as it now reads, with the user's own 1 to 5 rating. The rating control reads it back to settle on the stored value.",
+  "value": {
+    "id": "5e6f7a8b-9c0d-4e1f-8a3b-4c5d6e7f8a31",
+    "list": "collection",
+    "notes": null,
+    "release": {
+      "id": "3c4d5e6f-7a8b-4c9d-8e1f-2a3b4c5d6e20",
+      "artist": "Elder",
+      "title": "Lore",
+      "releaseYear": 2015,
+      "label": null,
+      "catalogNumber": null,
+      "barcode": null,
+      "releaseDate": null,
+      "country": null,
+      "format": null,
+      "packaging": null,
+      "releaseStatus": null,
+      "catalogReference": null
+    },
+    "copyCount": 1,
+    "copies": [],
+    "confirmedFromScanId": null,
+    "coverImage": null,
+    "albumId": "9c0d1e2f-3a4b-4c5d-8e6f-7a8b9c0d1e30",
+    "officialAlbumId": null,
+    "officialMatch": null,
+    "officialMatchCheckedAt": "2026-12-30T12:00:00.000Z",
+    "favoritedAt": null,
+    "rating": 4,
+    "createdAt": "2026-12-30T11:00:00.000Z",
+    "updatedAt": "2026-12-30T12:00:00.000Z"
+  }
+}

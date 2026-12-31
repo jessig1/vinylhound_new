@@ -121,6 +121,7 @@ describe("AccountExportResponseSchema", () => {
           notes: null,
           confirmedFromScanId: "00000000-0000-4000-8000-000000000002",
           favoritedAt: "2026-08-02T00:00:00.000Z",
+          rating: 4,
           createdAt: "2026-08-01T00:00:02.000Z",
           updatedAt: "2026-08-02T00:00:00.000Z",
         },
@@ -149,6 +150,8 @@ describe("AccountExportResponseSchema", () => {
     // Saved-music data travels with the export (roadmap P3.3 Task 2).
     expect(parsed.libraryItems[0]).toMatchObject({
       favoritedAt: "2026-08-02T00:00:00.000Z",
+      // Ratings are the user's own data, so they travel with the export too.
+      rating: 4,
     });
     expect(parsed.playlistEntries[0]).toMatchObject({ position: 1 });
   });

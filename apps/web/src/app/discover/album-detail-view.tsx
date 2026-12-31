@@ -7,13 +7,21 @@ import type {
 
 import { DiscoveryArt } from "./discovery-art";
 import { formatDuration } from "./discovery-client";
+import { withFrom } from "./navigation";
 
 /**
  * The parts of an album's page that come from Spotify, shared by the Discover
  * page (loaded in the browser) and the shared album page (rendered on the
  * server). Presentational only: no state, so either can render it.
  */
-export function AlbumHeader({ album }: { album: DiscoveryAlbumDetail }) {
+export function AlbumHeader({
+  album,
+  from,
+}: {
+  album: DiscoveryAlbumDetail;
+  /** This page's own address, so the artist page can lead back here. */
+  from?: string;
+}) {
   return (
     <header className="discover-album-header">
       <DiscoveryArt id={album.id} title={album.title} url={album.coverUrl} />
@@ -24,7 +32,9 @@ export function AlbumHeader({ album }: { album: DiscoveryAlbumDetail }) {
         <h1>{album.title}</h1>
         <p className="discover-album-header__artist">
           {album.artistIds.length === 1 && album.artistIds[0] ? (
-            <Link href={`/discover/artists/${album.artistIds[0]}`}>
+            <Link
+              href={withFrom(`/discover/artists/${album.artistIds[0]}`, from)}
+            >
               {album.artist}
             </Link>
           ) : (
@@ -107,7 +117,14 @@ function Fact({ label, value }: { label: string; value: string | null }) {
 }
 
 /** Other albums by the same artist, as links into Discover. */
-export function RelatedAlbums({ albums }: { albums: DiscoveryAlbum[] }) {
+export function RelatedAlbums({
+  albums,
+  from,
+}: {
+  albums: DiscoveryAlbum[];
+  /** The page listing them, so an album opened from here can lead back. */
+  from?: string;
+}) {
   if (!albums.length) return null;
   return (
     <section className="settings-card" aria-label="Related albums">
@@ -116,7 +133,7 @@ export function RelatedAlbums({ albums }: { albums: DiscoveryAlbum[] }) {
         {albums.map((related) => (
           <Link
             className="discovery-card"
-            href={`/discover/albums/${related.id}`}
+            href={withFrom(`/discover/albums/${related.id}`, from)}
             key={related.id}
           >
             <DiscoveryArt

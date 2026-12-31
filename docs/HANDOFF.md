@@ -1,27 +1,133 @@
 # Session handoff
 
-Updated 2026-12-28. Follow [AGENTS.md](../AGENTS.md#multi-agent-handoff).
+Updated 2026-12-30. Follow [AGENTS.md](../AGENTS.md#multi-agent-handoff).
 
-## Dashboard navigation handoff
+## Star ratings handoff
 
-- Task `p-0.0.67` is implemented on `fix/dashboard-confirmed-scan-link`.
-  The PR was open when this handoff was written. Recheck the PR head and its
-  three workflows before maintainer review. The fix is ready for review once
-  those checks pass. [Issue #67](https://github.com/jessig1/vinylhound_new/issues/67)
-  · [PR #68](https://github.com/jessig1/vinylhound_new/pull/68)
-- Latest scans opens the saved library record directly from the row and
-  **View details**. A scan without a saved record opens its scan result.
-  See [product behavior](PRODUCT.md#confirm-and-organize),
-  [the dashboard row](../apps/web/src/app/dashboard/scan-activity-row.tsx),
-  and [the scan-flow browser regression](../apps/web/e2e/scan-flow.e2e.ts).
-- Implementation commit `e70c44a` passed the Chromium scan flow, 644 unit
-  tests, 101 database integration tests, and the production build. CI,
-  Security, and Platform passed for that commit. See the
-  [verification record](https://github.com/jessig1/vinylhound_new/pull/68#issuecomment-8167710385)
-  and use the PR's checks for the latest head.
-- Continue from this branch. On the original Windows machine, its checkout
-  is the sibling `vinylhound-dashboard-redirect` worktree. The main checkout
-  contained local edits when this task started.
+- **Uncommitted on `main`, no task ID assigned**, in the same checkout as the
+  add/remove work below. Rate an album 1 to 5 stars, and clear it, from a card on
+  the collection and wishlist grids, a record's page, the shared album page and
+  Discover (result cards, an artist's albums, an album's page), **without
+  saving the album first**. A rating is one per album per user, so every
+  pressing and page shows the same stars. Design:
+  [ADR-0038](decisions/0038-album-star-ratings.md), accepted for the data model
+  (the maintainer chose "rate without saving"); its details are unreviewed. See
+  [product behavior](PRODUCT.md#confirm-and-organize) and
+  [API](API.md#library-endpoints). The two pieces of work share edits in
+  `albums/[albumId]/page.tsx`, `discover/page.tsx`, `discover/artists/[artistId]/page.tsx`,
+  `discover/albums/[albumId]/page.tsx`, `globals.css`, `library.ts`,
+  `library-repository.ts`, `schema.integration.ts`, `compatibility.test.ts`,
+  `API.md` and `PRODUCT.md`, so commit them as separate tasks with `git add -p`.
+- Migration 029 adds `library_items.rating` (kept for custom entries and
+  records whose official album is hidden); migration 030 adds
+  `core.album_ratings` and moves existing record ratings on linked albums up to
+  it. The local development database is migrated through 030, which moved the
+  maintainer's own 4-star Omens rating to album level; any other one needs
+  `npm run db:migrate` or the library pages error. A `db:migrate` from a shell
+  that has not exported throwaway-database URLs migrates `.env`'s database:
+  that is how 030 reached the dev database a step early.
+- Run this session: typecheck, Prettier and ESLint on every changed file, all
+  697 unit tests, `check:contracts` (passes; it reports the two
+  `UpdateLibraryItemSchema` rating fixtures as rejected by `08b0a25`, which
+  matters only during a rolling deploy), `check:docs`, all 120 database
+  integration tests (11 new; isolated database, dropped after), migration 030's
+  backfill and Down checked on seeded rows (latest pressing wins, hidden-link and
+  custom records keep theirs), the new
+  [`rating.e2e.ts`](../apps/web/e2e/rating.e2e.ts) 20 of 20 on desktop and
+  mobile Chromium, and screenshots of the grid, Discover cards and album page.
+  The CSV header in `library-pagination.e2e.ts` now includes `rating` (the
+  earlier phase had missed it).
+- Not run: `npm run build`, the full e2e matrix, CI. The e2e harness's own
+  `next build` died twice with `Fatal process out of memory: Zone` during its
+  type-check while the machine had about 4 GB of commit headroom; web `tsc` alone
+  passes, so I believe it is memory pressure, but I did not prove that against a
+  clean HEAD. The specs ran against a temporary dev server on :3100 and the e2e
+  database. In that run the neighbouring specs failed only on the three
+  failures listed under the next section, and on `discover.e2e.ts` "offers a
+  retry when Spotify fails once": the dev server's React strict mode runs the
+  page's fetch effect twice, so the stub's single failure is spent on the
+  aborted first request. I did not run it against a production build.
+- Known edge: a record saved from Discover reads its album's rating only once
+  the album's Spotify link is verified (normally on its first listing). Rating
+  that record in the meantime stores the number on the record, and the album's
+  own rating hides it after the link exists.
+- Not built: rating from the dashboard's search suggestions (rows too small for
+  24px targets), sorting or filtering by rating.
+
+## Discover recommendations handoff
+
+- **Uncommitted on `main`, no task ID**, on top of the star ratings above.
+  Without a search, **Discover** shows six recommended albums, each with a "Why
+  this?", a "Show more", and "Your ratings" and "Community favorites" as rows that
+  open on click. The short-lived Ratings page is gone: `/ratings` redirects and
+  its sidebar item is removed. Album cards and pages show genres.
+  [ADR-0039](decisions/0039-community-album-ratings.md) is _proposed_ and holds
+  the design. Migration 031 is applied to the dev and e2e databases.
+- **Needs maintainer review**: the scoring weights and the reserved community
+  place (judgment, not measured), and the
+  [privacy notice](../apps/web/src/app/privacy/page.tsx). Ratings count
+  anonymously toward averages and recommendations, and **no opt-out exists**.
+- Community figures need five raters per album, so they change nothing visible
+  until then. Spotify returns no genres for albums; these are the artist's.
+- The former `discover/page.tsx` client page is now
+  [`discover-search.tsx`](../apps/web/src/app/discover/discover-search.tsx),
+  **including the other agent's uncommitted edits**; `page.tsx` is a server
+  component. Also shared: `globals.css`, `spotify-discovery.ts`,
+  `library-repository.ts`, `schema.integration.ts`.
+- Run: typecheck (root and web), ESLint, Prettier, 732 unit tests,
+  `check:contracts`, `check:docs`, 126 database integration tests (throwaway
+  database, dropped). On a dev server, desktop and mobile Chromium: the
+  [`discover-insights`](../apps/web/e2e/discover-insights.e2e.ts), discover and
+  rating specs, 58 passed and 2 failed (the strict-mode retry spec described
+  above); accessibility failed only on the dashboard `aria-expanded` issue
+  below, run just before the reserved community place was added. Screenshots
+  with seeded community ratings looked right.
+- Not run: `npm run build`, CI, the full e2e matrix.
+- C: was cleaned up with the maintainer's approval on 2026-12-30. The
+  `.terraform` folders under `infra/terraform` were deleted, so run
+  `terraform init` in a root before using it.
+
+## Add and remove from search handoff
+
+- **Uncommitted on `main`, no task ID assigned.** Add or remove an album from
+  dashboard suggestions, **Discover** cards, every release on an artist's
+  discography page, and an album's page; clicking an album still opens its
+  details. An album's back link returns to where it was opened from (search
+  results, discography, dashboard) via `?from=`, see
+  [`navigation.ts`](../apps/web/src/app/discover/navigation.ts). Review, assign
+  a task ID, and commit on a task branch. See
+  [product behavior](PRODUCT.md#confirm-and-organize).
+- A Spotify `502` on an album click is now retried inside the provider
+  ([`spotify-discovery.ts`](../packages/catalog/src/spotify-discovery.ts))
+  and the album page offers **Try again**. The `502` itself did not reproduce
+  here: the album endpoint returned `200` for every Elder album with a fresh
+  cache, so the cause is inferred (a transient Spotify failure), not observed.
+  If it recurs, read the dev server's console for the `discovery_*` code.
+- New read `GET /library/spotify-albums` tells the UI what is already saved
+  ([API](API.md#library-endpoints),
+  [route](../apps/web/src/app/api/v1/library/spotify-albums/route.ts)). The
+  shared hook and controls are in
+  [`saved-albums.tsx`](../apps/web/src/app/discover/saved-albums.tsx). Removal
+  asks first; several pressings of one album link to the records instead.
+- Run this session: typecheck, Prettier, ESLint on touched files, all 662
+  unit tests, `check:contracts`, all 106 database integration tests (isolated
+  database, dropped after, run before the back-link work, which has no
+  database change), and `discover.e2e.ts` on desktop and mobile Chromium
+  (15 and 15 passed). Not run: `npm run build`, the full e2e matrix, or CI.
+- **Pre-existing e2e failures, not from this work** (HEAD `08b0a25` already
+  has the cause; none of these pages or specs is in my diff beyond link
+  hrefs):
+  - `accessibility.e2e.ts` "dashboard", mobile: `aria-expanded` on the search
+    `type="search"` input is not allowed (axe `aria-allowed-attr`), in
+    [`dashboard-search.tsx`](../apps/web/src/app/dashboard/dashboard-search.tsx)
+    since `p-0.0.57`. Fix is dropping the attribute or a proper combobox.
+  - `album-page.e2e.ts` "a linked album shows Spotify's details": the page
+    now renders two "Open on Spotify" links (header and facts block), so the
+    spec's single-link locator is ambiguous.
+  - `saved-music.e2e.ts` favorites and playlists: wait for "Add to favorites"
+    and a "Playlist" picker that the library page redesign removed.
+- PR #68 (dashboard scan links) merged as `096dcf7`; its record is in the
+  [December archive](handoff/archive/2026-12.md).
 
 ## Project state and next steps
 

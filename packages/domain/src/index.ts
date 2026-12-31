@@ -6,3 +6,5 @@ export * from "./playlists.ts";
 export * from "./library-copies.ts";
 export * from "./scan-outcome.ts";
 export * from "./official-match.ts";
+export * from "./ratings.ts";
+export * from "./recommendations.ts";

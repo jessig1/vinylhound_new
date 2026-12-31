@@ -211,8 +211,9 @@ when no attempt in the window used a priced model.
 
 `GET /account/export` (ADR-0014) returns every row the requesting user owns:
 account, batches, scans, image metadata (not image bytes), attempts,
-confirmations, library items (including `favoritedAt`), library copies,
-playlists, and playlist entries, plus each stored image's `objectKey`. It has no side effects and needs no `Idempotency-Key`. An
+confirmations, library items (including `favoritedAt` and `rating`), library copies,
+playlists, playlist entries, and `albumRatings` (ADR-0038: the user's ratings of
+Spotify albums, saved or not), plus each stored image's `objectKey`. It has no side effects and needs no `Idempotency-Key`. An
 exported confirmation whose saved record was since removed carries
 `libraryItemId: null` and `list: null` (ADR-0018); the decision itself is
 still the user's data and is still exported. Each exported image may include
@@ -239,8 +240,11 @@ returns `not_found`.
 | GET    | `/library?list={collection,wishlist}&q=&sort=&cursor=&limit=` | Read one page of the list       |
 | POST   | `/library`                                                    | Save a release, no scan         |
 | GET    | `/library/favorites?q=&sort=&cursor=&limit=`                  | Read one page of favorites      |
+| GET    | `/library/spotify-albums?ids=a,b`                             | Which Spotify albums are saved  |
+| GET    | `/ratings/spotify-albums?ids=a,b`                             | The caller's album ratings      |
+| PUT    | `/ratings/spotify-albums/{albumId}`                           | Rate or clear a Spotify album   |
 | GET    | `/library/export?list={collection,wishlist}&q=&sort=`         | Download every match as CSV     |
-| PATCH  | `/library/{itemId}`                                           | Change list, notes, or favorite |
+| PATCH  | `/library/{itemId}`                                           | List, notes, favorite or rating |
 | DELETE | `/library/{itemId}`                                           | Remove a list item              |
 | POST   | `/library/{itemId}/copies`                                    | Record another owned copy       |
 | PATCH  | `/library/{itemId}/copies/{copyId}`                           | Edit one copy's details         |
@@ -265,6 +269,19 @@ the same reasoning as `DELETE /library/{itemId}`. The item is upserted on
 state and returns `200`; the first returns `201`. A user who genuinely owns a
 second pressing adds it through per-copy editing, where that intent is
 explicit.
+
+`GET /library/spotify-albums?ids=a,b` (1-50 Spotify album IDs;
+`SavedSpotifyAlbumsQuerySchema`) answers which of those albums the caller has
+already saved, so search results and an album's page offer "remove" instead of
+"add". The response is `{ saved: [{ spotifyAlbumId, itemId, list, copyCount }] }`,
+one row per saved record: an album with no row is not saved, and one with
+several rows has more than one pressing saved. A record counts when its shared
+album carries the verified Spotify link (ADR-0037) or was saved from that
+Spotify album (`catalog_references`); a record whose owner hid its official
+album (ADR-0036) is not reported. It reads only the caller's own rows, never
+calls Spotify, and is `no-store`. `itemId` is what `DELETE /library/{itemId}`
+takes; `copyCount` lets the caller say what a removal takes with it. A malformed
+or oversized `ids` is `400 invalid_query`.
 
 `q` (optional, trimmed, max 200 characters) matches against the displayed
 artist or title, case-insensitively, as a substring (`%` and `_` are literal);
@@ -294,10 +311,11 @@ returns `text/csv` with a `content-disposition: attachment` header
 (`{list}.csv`) instead of JSON. It streams **every** matching record in the
 requested order, following the same pages the list read would, not only the
 first page; `cursor` and `limit` are ignored. Columns: `artist`, `title`,
-`releaseYear`, `label`, `format`, `country`, `list`, `notes`, `copyCount`.
+`releaseYear`, `label`, `format`, `country`, `list`, `notes`, `copyCount`,
+`rating` (ADR-0038; appended last, the rating the record shows, empty when unrated).
 It does not include per-copy detail or catalog references.
 
-`PATCH /library/{itemId}` accepts `{ list?, notes?, favorite? }` (at least
+`PATCH /library/{itemId}` accepts `{ list?, notes?, favorite?, rating? }` (at least
 one field required) and does not touch copies. Moving a wishlist item to `collection`
 creates one blank copy if the item has none yet, matching confirmation's "first
 owned copy" rule. Moving a `collection` item to `wishlist` is rejected with
@@ -383,6 +401,45 @@ recently favorited first under `sort=recent`, with the same `q`/`sort`/
 `cursor`/`limit` handling as `GET /library` and no `list` parameter.
 Removing a record removes its favorite with it; nothing can be favorited
 that is not saved.
+
+**Ratings** (ADR-0038) are the user's own 1 to 5 stars on an album, one per album
+however many pressings are saved, and the album need not be saved. They are keyed
+by Spotify album ID and stored in `core.album_ratings`.
+
+- `PUT /ratings/spotify-albums/{albumId}` with `{ rating: 4 }` rates and
+  `{ rating: null }` clears, saved or not; it answers
+  `{ spotifyAlbumId, rating }`. It is idempotent by value: re-sending the stored
+  rating changes nothing about the result, and clearing an unrated album is a
+  no-op. It never calls Spotify, so an ID Spotify does not know is accepted (and
+  displayed nowhere). `albumId` must be a 22-character Spotify ID
+  (`400 invalid_identifier`); a value outside 1 to 5, a non-integer, a string or a
+  missing `rating` is `400 invalid_request`. A user may rate up to 10,000 albums;
+  the next new one is `409 album_rating_limit` (changing or clearing a held
+  rating is never refused).
+- `GET /ratings/spotify-albums?ids=a,b` (1-50 IDs; `400 invalid_query` otherwise)
+  answers `{ ratings: [{ spotifyAlbumId, rating }] }` with only the rated albums,
+  so a page of results fetches every card's stars at once.
+- Every library item carries `rating` (an integer from 1 to 5, or `null` when
+  unrated; plain optional in the schema so earlier samples still parse, always
+  sent by the server). For a record on a linked, unhidden Spotify album it is
+  that album's rating; for a custom entry, or one whose owner hid the official
+  album, it is the rating kept on the record itself. `PATCH /library/{itemId}`
+  with `{ rating: 4 | null }` writes whichever of the two applies (the album's,
+  for a linked record), omitting the field leaves it alone, and the same
+  validation and idempotence apply. Like any edit it updates the record's
+  `updatedAt`; another user's or an unknown `itemId` is `404`.
+- A record saved from Discover reads the album's rating once the album's Spotify
+  link is verified, which the official-match pass normally does the first time
+  the record is listed.
+
+A rating is private to its owner through this API: these endpoints read only the
+caller's own rows. Discover, a server-rendered page, also shows anonymous
+per-album averages (ADR-0039): an average and rater count, only for albums with at
+least five raters and with no user identifiers. No endpoint returns them.
+Removing a record keeps the album's rating; deleting the account
+removes every rating. A request carrying `rating` to the new endpoints is
+rejected by a replica still on the version before it, which matters only during
+a rolling deploy.
 
 **Official artwork** (ADR-0036, shared by ADR-0037). The Spotify link belongs to
 the shared album, not the item. Every item carries `albumId` (the shared album
@@ -521,6 +578,11 @@ artist image URLs, and `externalUrl` back to Spotify. An album detail adds
 pressing needs but Spotify has no equivalent for — catalog number, country,
 format, packaging, release status — are absent rather than guessed.
 
+Albums in search results and discographies carry an optional `genres`. Spotify
+leaves an album's own genres empty, so these are its artist's, and an album
+detail's `genres` falls back to them too. An empty list means none are listed; an
+absent one means the lookup failed, which never fails the request.
+
 The adapter mints and caches a client-credentials token (refreshed a minute
 before expiry, and once more if a cached token is rejected mid-request),
 caches normalized responses in a bounded in-process cache shared by every
@@ -533,7 +595,11 @@ per-market albums into one discography entry. Errors map to
 `discovery_invalid_response` (502). A non-ok Spotify response carries its own
 explanation through to the message (JSON `error.message`,
 `error_description`, or raw text, capped at 300 characters), and other
-failures include the upstream status. **401 and 403 both map to
+failures include the upstream status. A timeout, a dropped connection or a 5xx
+from Spotify is retried up to twice (250 ms, then 500 ms) before it becomes a
+`502`, because these are usually over in a moment and otherwise surfaced as a
+failed click on an album the reader had just opened; a 429, a 4xx and rejected
+credentials are never retried. **401 and 403 both map to
 `discovery_not_configured`**: a 403 here means the Spotify account that owns
 the app has no active Premium subscription, which is a deployment problem
 rather than a bad request, and the client is told exactly that.
@@ -544,7 +610,7 @@ discovery_not_configured` and `/discover` explains that the feature is not set
 up. Scanning, review, confirmation and the library are unaffected.
 
 The discovery service also answers `GET /internal/v1/discovery/albums?ids=a,b&maxFetches=n`
-(1-100 IDs, `maxFetches` 0-40, default 20) with `{ albums, pendingIds, missingIds }`:
+(1-100 IDs, `maxFetches` 0-40, default 20; `includeGenres=true` adds each album's `genres`) with `{ albums, pendingIds, missingIds }`:
 summaries without track listings for cache hits plus up to `maxFetches`
 fresh fetches (batched 20 per Spotify call), `pendingIds` it chose not to fetch
 or could not because of rate limiting, and `missingIds` Spotify does not know.

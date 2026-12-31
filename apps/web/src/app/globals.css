@@ -859,11 +859,39 @@ label:has(input[type="file"]) {
   font-weight: 600;
   white-space: nowrap;
 }
-.dash-suggest__actions {
+/* Add / remove for one album: dropdown row, result card and album page. */
+.album-save {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
 }
-.dash-suggest__actions button {
+.album-save--compact {
+  max-width: 260px;
+  justify-content: flex-end;
+}
+/* A card is narrow, so its controls stack at one width rather than ragged-wrap. */
+.album-save--card {
+  flex-direction: column;
+  align-items: stretch;
+  padding: 0 10px 10px;
+}
+.album-save--card button {
+  justify-content: center;
+}
+.album-save--card .album-save__status {
+  justify-content: flex-start;
+}
+.album-save--full {
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.album-save--full .form-success {
+  flex-basis: 100%;
+  margin: 0;
+}
+.album-save--compact button,
+.album-save--card button {
   display: inline-flex;
   min-height: 32px;
   align-items: center;
@@ -876,11 +904,17 @@ label:has(input[type="file"]) {
   font-weight: 600;
   white-space: nowrap;
 }
-.dash-suggest__actions button:hover:not(:disabled) {
+.album-save--compact button:hover:not(:disabled),
+.album-save--card button:hover:not(:disabled) {
   border-color: var(--blue);
   color: var(--blue-dark);
 }
-.dash-suggest__saved {
+.album-save--full button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.album-save__status {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -888,6 +922,54 @@ label:has(input[type="file"]) {
   font-size: 0.72rem;
   font-weight: 600;
   white-space: nowrap;
+}
+.album-save--full .album-save__status {
+  font-size: 0.85rem;
+}
+.album-save__confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  font-size: 0.72rem;
+}
+.album-save--full .album-save__confirm {
+  justify-content: flex-start;
+  font-size: 0.85rem;
+}
+.album-save .album-save__danger {
+  border-color: #a13f2e;
+  color: #a13f2e;
+}
+.album-save .album-save__danger:hover:not(:disabled) {
+  background: #a13f2e;
+  color: #fff;
+}
+.album-save__manage {
+  color: var(--blue-dark);
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.album-save__error {
+  flex-basis: 100%;
+  margin: 0;
+  color: #a13f2e;
+  font-size: 0.72rem;
+}
+.discovery-album {
+  display: flex;
+  flex-direction: column;
+}
+.discovery-album .discovery-card {
+  flex: 1;
+}
+.discover-load-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
 }
 .dash-suggest__all {
   display: flex;
@@ -905,7 +987,7 @@ label:has(input[type="file"]) {
 }
 .dash-suggest__error {
   margin: 0;
-  padding: 8px 16px 12px;
+  padding: 0 16px 10px;
   color: #a13f2e;
   font-size: 0.78rem;
 }
@@ -3044,8 +3126,13 @@ button:disabled,
   .dash-suggest__hint {
     display: none;
   }
-  .dash-suggest__actions {
+  .album-save--compact {
+    max-width: none;
     grid-column: 2;
+    justify-content: flex-start;
+  }
+  .album-save--compact .album-save__confirm {
+    justify-content: flex-start;
   }
   .album-grid--preview {
     gap: 10px;
@@ -3345,17 +3432,6 @@ a.discovery-card:focus-visible {
   color: inherit;
 }
 
-.discover-save__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-bottom: 12px;
-}
-.discover-save__actions button {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
 .form-success {
   display: flex;
   align-items: center;
@@ -4043,5 +4119,253 @@ body:has(dialog.manage-record[open]) {
 @media (prefers-reduced-motion: reduce) {
   .manage-record[open] {
     animation: none;
+  }
+}
+
+/* Star ratings (ADR-0038): read-only stars and the rating control. Filled stars
+   use the slate-blue primary; empty ones are the muted ink, faded. */
+.rating-stars {
+  display: inline-flex;
+  gap: 2px;
+  vertical-align: middle;
+}
+.rating-stars__star {
+  display: inline-grid;
+  color: var(--muted);
+}
+.rating-stars__star svg,
+.rating-control__star svg {
+  fill: none;
+  opacity: 0.45;
+}
+.rating-stars__star.is-on,
+.rating-control__star.is-on {
+  color: var(--blue-dark);
+}
+.rating-stars__star.is-on svg,
+.rating-control__star.is-on svg {
+  fill: currentColor;
+  opacity: 1;
+}
+/* A record's stars sit under its link, not inside it (see LibraryAlbumCard). */
+.library-card {
+  min-width: 0;
+}
+.library-card .album-card__rating {
+  margin-top: 6px;
+}
+
+.rating-control {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.rating-control__legend {
+  padding: 0;
+  color: var(--muted);
+  font-size: 0.7rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.rating-control__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 12px;
+}
+.rating-control__stars {
+  display: inline-flex;
+  margin-left: -7px;
+}
+.rating-control__star {
+  position: relative;
+  display: inline-grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.rating-control__star:has(input:focus-visible) {
+  outline: 3px solid var(--blue-dark);
+  outline-offset: 1px;
+}
+.rating-control__hint {
+  margin: 0;
+}
+/* On a card the stars are small, with no legend or clear button: choosing the
+   chosen star again clears it. 28px keeps each target above the 24px minimum. */
+.rating-control--compact .rating-control__stars {
+  margin-left: -5px;
+}
+.rating-control--compact .rating-control__star {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+}
+.rating-control__error {
+  margin: 2px 0 0;
+  font-size: 0.72rem;
+}
+.discovery-album > .rating-control {
+  padding: 0 10px 6px;
+}
+.discovery-album > .rating-control .rating-control__stars {
+  margin-left: -5px;
+}
+
+/* Discover without a search (ADR-0039): recommendations, then ratings as rows
+   that open for detail. */
+.discover-insights .empty-candidate-copy {
+  margin: 4px 0 0;
+}
+/* Narrower tiles than search results, so six fit one desktop row. */
+.discover-insights .discovery-grid {
+  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+}
+.discovery-card__genres {
+  color: var(--blue);
+}
+.insight-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.insight-list > li {
+  min-width: 0;
+}
+.insight-tile__meta {
+  display: grid;
+  gap: 4px;
+  padding: 0 10px 10px;
+  color: var(--muted);
+  font-size: 0.72rem;
+  line-height: 1.4;
+}
+.insight-tile__yours {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+}
+.insight-why {
+  padding: 0 10px 10px;
+  font-size: 0.72rem;
+  line-height: 1.45;
+}
+.insight-why summary,
+.insight-more > summary {
+  width: fit-content;
+  color: var(--blue-dark);
+  cursor: pointer;
+  font-weight: 600;
+}
+.insight-why summary {
+  padding: 5px 0;
+}
+.insight-why ul {
+  display: grid;
+  gap: 5px;
+  margin: 2px 0 0;
+  padding-left: 15px;
+  color: var(--muted);
+}
+.insight-more {
+  margin-top: 14px;
+}
+.insight-more > summary {
+  padding: 8px 0;
+  font-size: 0.85rem;
+}
+.insight-panel {
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--surface);
+  box-shadow: 0 12px 35px rgb(40 35 28 / 5%);
+}
+.insight-panel > summary {
+  display: flex;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 18px 25px;
+  border-radius: 13px;
+  cursor: pointer;
+  list-style: none;
+}
+.insight-panel > summary::-webkit-details-marker {
+  display: none;
+}
+.insight-panel > summary:hover h2 {
+  color: var(--blue-dark);
+}
+.insight-panel > summary > span {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 16px;
+}
+.insight-panel > summary h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+.insight-panel > summary small {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.insight-panel > summary svg {
+  flex: none;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+.insight-panel[open] > summary svg {
+  transform: rotate(90deg);
+}
+.insight-panel__body {
+  padding: 4px 25px 25px;
+}
+.insight-subheading {
+  margin: 22px 0 10px;
+  font-size: 0.95rem;
+}
+.ratings-distribution {
+  display: grid;
+  max-width: 460px;
+  gap: 7px;
+  margin: 0 0 18px;
+  padding: 0;
+  list-style: none;
+}
+.ratings-distribution li {
+  display: grid;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.8rem;
+  grid-template-columns: 56px minmax(0, 1fr) 34px;
+}
+.ratings-distribution__bar {
+  height: 10px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: var(--line);
+}
+.ratings-distribution__bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--blue-dark);
+}
+.ratings-distribution__count {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+@media (prefers-reduced-motion: reduce) {
+  .insight-panel > summary svg {
+    transition: none;
   }
 }

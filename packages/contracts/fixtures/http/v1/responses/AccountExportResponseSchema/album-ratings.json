@@ -1,0 +1,28 @@
+{
+  "frozenAt": "2026-12-30",
+  "origin": "ADR-0038: the export lists the ratings the user gave Spotify albums directly, which outlive any saved record of the album. The key is optional so earlier exports, which carry none, must stay accepted.",
+  "value": {
+    "exportedAt": "2026-12-30T00:00:00.000Z",
+    "account": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "createdAt": "2026-08-01T00:00:00.000Z"
+    },
+    "batches": [],
+    "scans": [],
+    "images": [],
+    "attempts": [],
+    "confirmations": [],
+    "libraryItems": [],
+    "libraryCopies": [],
+    "playlists": [],
+    "playlistEntries": [],
+    "albumRatings": [
+      {
+        "spotifyAlbumId": "4sb0eMpDn3upAFfyi4q2rw",
+        "rating": 5,
+        "createdAt": "2026-12-30T00:00:00.000Z",
+        "updatedAt": "2026-12-30T01:00:00.000Z"
+      }
+    ]
+  }
+}

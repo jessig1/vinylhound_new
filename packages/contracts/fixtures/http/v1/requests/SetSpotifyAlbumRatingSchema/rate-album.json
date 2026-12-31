@@ -1,0 +1,7 @@
+{
+  "frozenAt": "2026-12-30",
+  "origin": "Sent by the star rating control on Discover (PUT /ratings/spotify-albums/{albumId}, ADR-0038, 2026-12-30). The rating is the user's own, one per Spotify album, saved or not. Idempotent by value, so a repeat is the same body.",
+  "value": {
+    "rating": 5
+  }
+}

@@ -11,6 +11,7 @@ import {
   getScanDatesForUser,
   listLibraryItemsForAlbums,
   listScanImagesForUser,
+  listSpotifyAlbumRatingsForUser,
   type AlbumPage,
   type AlbumPressing,
 } from "@vinylhound/database";
@@ -19,12 +20,15 @@ import { requireUserId } from "@/server/auth";
 import { getServerContext, type ServerContext } from "@/server/context";
 
 import { AlbumGallery, type GallerySlide } from "../../library/album-gallery";
+import { SavedAlbumRating } from "../../discover/album-ratings";
 import {
   AlbumFacts,
   AlbumTracklist,
   RelatedAlbums,
 } from "../../discover/album-detail-view";
+import { withFrom } from "../../discover/navigation";
 import { toneForId } from "../../library-album-card";
+import { RatingControl } from "../../rating-control";
 import { Icon } from "../../ui";
 
 export const dynamic = "force-dynamic";
@@ -67,13 +71,21 @@ export default async function AlbumPageRoute({
     redirect(`/albums/${page.canonicalAlbumId}`);
   }
 
-  const [official, yourItems] = await Promise.all([
+  const [official, yourItems, albumRatings] = await Promise.all([
     loadOfficialAlbum(context, userId, page),
     listLibraryItemsForAlbums(context.database.core, context.database.scan, {
       userId,
       albumIds: page.albumIds,
     }),
+    // A linked album is rated as an album (ADR-0038), saved or not.
+    page.spotifyAlbumId
+      ? listSpotifyAlbumRatingsForUser(context.database.core, {
+          userId,
+          spotifyAlbumIds: [page.spotifyAlbumId],
+        })
+      : [],
   ]);
+  const albumRating = albumRatings[0]?.rating ?? null;
 
   const related = official
     ? await loadRelatedAlbums(context, userId, official)
@@ -128,6 +140,8 @@ export default async function AlbumPageRoute({
     });
   });
   const tone = toneForId(page.id);
+  // This page's address, so an album or artist opened from it can lead back.
+  const here = `/albums/${page.id}`;
 
   return (
     <main className="content-page album-page">
@@ -163,7 +177,12 @@ export default async function AlbumPageRoute({
               {official &&
               official.artistIds.length === 1 &&
               official.artistIds[0] ? (
-                <Link href={`/discover/artists/${official.artistIds[0]}`}>
+                <Link
+                  href={withFrom(
+                    `/discover/artists/${official.artistIds[0]}`,
+                    here,
+                  )}
+                >
                   {official.artist}
                 </Link>
               ) : (
@@ -214,6 +233,16 @@ export default async function AlbumPageRoute({
                           </>
                         ) : null}
                       </small>
+                      {
+                        // A record on a linked album is rated with the album,
+                        // below; one whose official album is hidden is its own.
+                        item.officialAlbumId ? null : (
+                          <RatingControl
+                            itemId={item.id}
+                            rating={item.rating}
+                          />
+                        )
+                      }
                       <Link
                         className="text-button"
                         href={`/library/${item.id}`}
@@ -228,6 +257,14 @@ export default async function AlbumPageRoute({
                   This album isn&rsquo;t in your collection or wishlist.
                 </p>
               )}
+              {page.spotifyAlbumId ? (
+                <div className="album-view__yours">
+                  <SavedAlbumRating
+                    albumId={page.spotifyAlbumId}
+                    rating={albumRating}
+                  />
+                </div>
+              ) : null}
             </section>
             {official ? (
               <a
@@ -264,7 +301,7 @@ export default async function AlbumPageRoute({
           </div>
         </div>
         <div className="album-view__related">
-          <RelatedAlbums albums={related} />
+          <RelatedAlbums albums={related} from={here} />
         </div>
       </div>
     </main>

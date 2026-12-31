@@ -210,6 +210,7 @@ export function createRoutes(context: DiscoveryServiceContext) {
       const parsed = DiscoveryAlbumSummariesQuerySchema.safeParse({
         ids: url.searchParams.get("ids"),
         maxFetches: url.searchParams.get("maxFetches") ?? undefined,
+        includeGenres: url.searchParams.get("includeGenres") ?? undefined,
       });
       if (!parsed.success) {
         throw new HttpError(
@@ -221,6 +222,7 @@ export function createRoutes(context: DiscoveryServiceContext) {
       const summaries = await requireDiscovery(context).getAlbumSummaries({
         albumIds: parsed.data.ids,
         maxFetches: parsed.data.maxFetches,
+        includeGenres: parsed.data.includeGenres,
         userId,
       });
       return jsonResponse(

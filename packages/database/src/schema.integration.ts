@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   ANALYZE_SCAN_JOB,
   CONFIRMATION_COMPLETED_EVENT_CONTRACT,
+  MAX_ALBUM_RATINGS_PER_USER,
   MAX_LIBRARY_COPIES_PER_ITEM,
   MAX_PLAYLIST_ENTRIES,
   MAX_PLAYLISTS_PER_USER,
@@ -17,6 +18,8 @@ import {
   type LibraryItemResult,
 } from "@vinylhound/contracts";
 
+import { communityScore, COMMUNITY_MIN_RATERS } from "@vinylhound/domain";
+
 import { createCoreDatabase, createScanDatabase } from "./database.ts";
 import {
   deleteAccount,
@@ -24,6 +27,13 @@ import {
   getAccountExportForUser,
   listAccountsPendingDeletion,
 } from "./account-repository.ts";
+import {
+  listAllSpotifyAlbumRatingsForUser,
+  listCommunityRatings,
+  listSpotifyAlbumRatingsForUser,
+  listTopCommunityAlbums,
+  setSpotifyAlbumRating,
+} from "./album-rating-repository.ts";
 import { getAlbumPage, getScanDatesForUser } from "./album-repository.ts";
 import {
   getBatchCostSummary,
@@ -54,6 +64,8 @@ import {
   listFavoriteLibraryItemsForUser,
   listLibraryItemsForAlbums,
   listLibraryItemsForUser,
+  listRecentSpotifyAlbumIdsForUser,
+  listSavedSpotifyAlbumsForUser,
   recordOfficialLookupMiss,
   setLibraryItemOfficialUnlinked,
   updateLibraryCopy,
@@ -86,6 +98,7 @@ import {
 import { getOrCreateUserIdByClerkId } from "./user-repository.ts";
 import {
   accountDeletions,
+  albumRatings,
   albums,
   batches,
   catalogReferences,
@@ -2756,6 +2769,120 @@ describe("favorites and playlists", () => {
     ).not.toContain(owned);
   });
 
+  it("rates a saved record from 1 to 5, changes it, and clears it (ADR-0038)", async () => {
+    const owned = await saveRecord("collection");
+    const wanted = await saveRecord("wishlist");
+    const rate = (itemId: string, rating: number | null) =>
+      updateLibraryItem(coreDatabase.db, scanDatabase.db, {
+        userId,
+        itemId,
+        update: { rating },
+      });
+
+    // Every record starts unrated, in either list.
+    for (const itemId of [owned, wanted]) {
+      expect(
+        (
+          await getLibraryItemForUser(coreDatabase.db, scanDatabase.db, {
+            userId,
+            itemId,
+          })
+        ).rating,
+      ).toBeNull();
+    }
+
+    expect((await rate(owned, 4)).rating).toBe(4);
+    // Rating again with the same value converges on it.
+    expect((await rate(owned, 4)).rating).toBe(4);
+    // A new value replaces the old one; the wishlist can be rated too.
+    expect((await rate(owned, 2)).rating).toBe(2);
+    expect((await rate(wanted, 5)).rating).toBe(5);
+
+    // The stored value is what every later read returns.
+    const reread = await getLibraryItemForUser(
+      coreDatabase.db,
+      scanDatabase.db,
+      { userId, itemId: owned },
+    );
+    expect(reread.rating).toBe(2);
+
+    expect((await rate(owned, null)).rating).toBeNull();
+    // Clearing an unrated record is a no-op, not an error.
+    expect((await rate(owned, null)).rating).toBeNull();
+    // Clearing one record leaves the other's rating alone.
+    expect(
+      (
+        await getLibraryItemForUser(coreDatabase.db, scanDatabase.db, {
+          userId,
+          itemId: wanted,
+        })
+      ).rating,
+    ).toBe(5);
+  });
+
+  it("leaves the rating alone when other fields change, and the reverse", async () => {
+    const itemId = await saveRecord("wishlist");
+    const patch = (update: Parameters<typeof updateLibraryItem>[2]["update"]) =>
+      updateLibraryItem(coreDatabase.db, scanDatabase.db, {
+        userId,
+        itemId,
+        update,
+      });
+
+    await patch({ rating: 3 });
+    // Notes, a favorite and moving lists do not touch the rating.
+    expect((await patch({ notes: "Great live album" })).rating).toBe(3);
+    expect((await patch({ favorite: true })).rating).toBe(3);
+    const owned = await patch({ list: "collection" });
+    expect(owned.list).toBe("collection");
+    expect(owned.rating).toBe(3);
+    // And rating does not touch the others.
+    const rerated = await patch({ rating: 5 });
+    expect(rerated).toMatchObject({
+      rating: 5,
+      notes: "Great live album",
+      list: "collection",
+    });
+    expect(rerated.favoritedAt).not.toBeNull();
+  });
+
+  it("will not rate another user's record, and the database refuses a rating outside 1 to 5", async () => {
+    const itemId = await saveRecord("collection");
+    const stranger = randomUUID();
+    await coreDatabase.db.insert(users).values({ id: stranger });
+    try {
+      await expect(
+        updateLibraryItem(coreDatabase.db, scanDatabase.db, {
+          userId: stranger,
+          itemId,
+          update: { rating: 5 },
+        }),
+      ).rejects.toMatchObject({ code: "not_found" });
+    } finally {
+      await coreDatabase.db.delete(users).where(eq(users.id, stranger));
+    }
+    // The owner's record was not touched by the refused attempt.
+    expect(
+      (
+        await getLibraryItemForUser(coreDatabase.db, scanDatabase.db, {
+          userId,
+          itemId,
+        })
+      ).rating,
+    ).toBeNull();
+
+    // The contract rejects these before they get here; the constraint is the
+    // backstop for any other writer.
+    for (const rating of [0, 6, -1]) {
+      await expect(
+        coreDatabase.db
+          .update(libraryItems)
+          .set({ rating })
+          .where(eq(libraryItems.id, itemId)),
+      ).rejects.toThrow();
+    }
+  });
+
   it("creates a playlist once per normalized name and rejects renaming onto another", async () => {
     const suffix = randomUUID();
     const created = await createPlaylist(coreDatabase.db, scanDatabase.db, {
@@ -3709,7 +3836,13 @@ describe("account export and deletion", () => {
     await updateLibraryItem(coreDatabase.db, scanDatabase.db, {
       userId: accountId,
       itemId: confirmation.record.libraryItem!.id,
-      update: { favorite: true },
+      update: { favorite: true, rating: 5 },
+    });
+    // So does a rating of an album the account never saved (ADR-0038).
+    await setSpotifyAlbumRating(coreDatabase.db, {
+      userId: accountId,
+      spotifyAlbumId: "ExportedRatedAlbum001a",
+      rating: 3,
     });
     const { playlist } = await createPlaylist(
       coreDatabase.db,
@@ -3756,6 +3889,16 @@ describe("account export and deletion", () => {
     });
     expect(exported.libraryItems).toHaveLength(1);
     expect(exported.libraryItems[0]!.favoritedAt).not.toBeNull();
+    // A rating is the user's own data, so it travels with the account.
+    expect(exported.libraryItems[0]!.rating).toBe(5);
+    expect(exported.albumRatings).toEqual([
+      {
+        spotifyAlbumId: "ExportedRatedAlbum001a",
+        rating: 3,
+        createdAt: expect.any(String),
+        updatedAt: expect.any(String),
+      },
+    ]);
     expect(exported.libraryCopies).toHaveLength(1);
     expect(exported.playlists).toEqual([
       expect.objectContaining({ name: "Export me" }),
@@ -5335,5 +5478,832 @@ describe("shared album page", () => {
     await expect(
       getScanDatesForUser(scanDatabase.db, { userId, scanIds: [] }),
     ).resolves.toEqual(new Map());
+  });
+});
+
+describe("saved Spotify albums", () => {
+  const newSpotifyId = () => randomUUID().replaceAll("-", "").slice(0, 22);
+
+  function placement(
+    spotifyId: string | null,
+    overrides: {
+      list?: "collection" | "wishlist";
+      title?: string;
+      label?: string;
+    } = {},
+  ) {
+    return {
+      artist: "Saved Lookup Artist",
+      title: overrides.title ?? `Saved Lookup ${spotifyId ?? randomUUID()}`,
+      releaseYear: 2001,
+      label: overrides.label ?? "Lookup Records",
+      catalogNumber: null,
+      barcode: null,
+      releaseDate: null,
+      country: null,
+      format: null,
+      packaging: null,
+      releaseStatus: null,
+      catalogReference: spotifyId
+        ? {
+            provider: "spotify" as const,
+            releaseGroupId: spotifyId,
+            releaseId: null,
+            sourceUrl: `https://open.spotify.com/album/${spotifyId}`,
+            fetchedAt: new Date().toISOString(),
+          }
+        : null,
+      list: overrides.list ?? ("collection" as const),
+      notes: null,
+      copy: null,
+    };
+  }
+
+  it("finds an album saved from Spotify, in the list it was saved to", async () => {
+    const spotifyId = newSpotifyId();
+    const { record } = await placeLibraryRelease(coreDatabase.db, {
+      userId,
+      placement: placement(spotifyId, { list: "wishlist" }),
+    });
+
+    await expect(
+      listSavedSpotifyAlbumsForUser(coreDatabase.db, {
+        userId,
+        spotifyAlbumIds: [spotifyId, newSpotifyId()],
+      }),
+    ).resolves.toEqual([
+      {
+        spotifyAlbumId: spotifyId,
+        itemId: record.libraryItem.id,
+        list: "wishlist",
+        copyCount: 0,
+      },
+    ]);
+
+    // Owning it promotes the same record, and the first owned copy appears.
+    await placeLibraryRelease(coreDatabase.db, {
+      userId,
+      placement: placement(spotifyId, { list: "collection" }),
+    });
+    await expect(
+      listSavedSpotifyAlbumsForUser(coreDatabase.db, {
+        userId,
+        spotifyAlbumIds: [spotifyId],
+      }),
+    ).resolves.toEqual([
+      {
+        spotifyAlbumId: spotifyId,
+        itemId: record.libraryItem.id,
+        list: "collection",
+        copyCount: 1,
+      },
+    ]);
+  });
+
+  it("lists the user's saved albums once each, newest first, as a sign of taste", async () => {
+    const owner = randomUUID();
+    await coreDatabase.db.insert(users).values({ id: owner });
+    const recent = (limit = 10) =>
+      listRecentSpotifyAlbumIdsForUser(coreDatabase.db, {
+        userId: owner,
+        limit,
+      });
+    const place = async (
+      spotifyId: string | null,
+      savedAt: string,
+    ): Promise<string> => {
+      const { record } = await placeLibraryRelease(coreDatabase.db, {
+        userId: owner,
+        placement: placement(null),
+      });
+      const itemId = record.libraryItem.id;
+      if (spotifyId) {
+        const item = await getLibraryItemForUser(
+          coreDatabase.db,
+          scanDatabase.db,
+          { userId: owner, itemId },
+        );
+        await linkAlbumToSpotifyAlbum(coreDatabase.db, {
+          albumId: item.albumId!,
+          spotifyAlbumId: spotifyId,
+        });
+      }
+      await coreDatabase.db
+        .update(libraryItems)
+        .set({ createdAt: new Date(savedAt) })
+        .where(eq(libraryItems.id, itemId));
+      return itemId;
+    };
+
+    try {
+      const older = newSpotifyId();
+      const newer = newSpotifyId();
+      await place(older, "2026-01-01T00:00:00Z");
+      const newerItem = await place(newer, "2026-02-01T00:00:00Z");
+      await place(null, "2026-03-01T00:00:00Z");
+
+      expect(await recent()).toEqual([newer, older]);
+      expect(await recent(1)).toEqual([newer]);
+      // Another user's shelf is not this one's taste.
+      expect(
+        await listRecentSpotifyAlbumIdsForUser(coreDatabase.db, {
+          userId: randomUUID(),
+          limit: 10,
+        }),
+      ).toEqual([]);
+
+      // A record whose owner hid the official album reads as a custom entry.
+      await coreDatabase.db
+        .update(libraryItems)
+        .set({ officialUnlinkedAt: new Date() })
+        .where(eq(libraryItems.id, newerItem));
+      expect(await recent()).toEqual([older]);
+    } finally {
+      await coreDatabase.db.delete(users).where(eq(users.id, owner));
+    }
+  });
+
+  it("finds a record by its album's verified link even without a Spotify save", async () => {
+    const spotifyId = newSpotifyId();
+    const { record } = await placeLibraryRelease(coreDatabase.db, {
+      userId,
+      placement: placement(null),
+    });
+    const item = await getLibraryItemForUser(coreDatabase.db, scanDatabase.db, {
+      userId,
+      itemId: record.libraryItem.id,
+    });
+    await linkAlbumToSpotifyAlbum(coreDatabase.db, {
+      albumId: item.albumId!,
+      spotifyAlbumId: spotifyId,
+    });
+
+    const found = await listSavedSpotifyAlbumsForUser(coreDatabase.db, {
+      userId,
+      spotifyAlbumIds: [spotifyId],
+    });
+    expect(found.map((row) => row.itemId)).toEqual([item.id]);
+  });
+
+  it("reports each pressing saved under one album, and nothing for a removed record", async () => {
+    const spotifyId = newSpotifyId();
+    const title = `Two Pressings ${spotifyId}`;
+    const first = await placeLibraryRelease(coreDatabase.db, {
+      userId,
+      placement: placement(spotifyId, { title, label: "First Press" }),
+    });
+    const second = await placeLibraryRelease(coreDatabase.db, {
+      userId,
+      placement: placement(spotifyId, { title, label: "Second Press" }),
+    });
+    expect(second.record.libraryItem.id).not.toBe(first.record.libraryItem.id);
+
+    const both = await listSavedSpotifyAlbumsForUser(coreDatabase.db, {
+      userId,
+      spotifyAlbumIds: [spotifyId],
+    });
+    expect(new Set(both.map((row) => row.itemId))).toEqual(
+      new Set([first.record.libraryItem.id, second.record.libraryItem.id]),
+    );
+
+    await deleteLibraryItem(coreDatabase.db, scanDatabase.db, {
+      userId,
+      itemId: first.record.libraryItem.id,
+    });
+    const rest = await listSavedSpotifyAlbumsForUser(coreDatabase.db, {
+      userId,
+      spotifyAlbumIds: [spotifyId],
+    });
+    expect(rest.map((row) => row.itemId)).toEqual([
+      second.record.libraryItem.id,
+    ]);
+  });
+
+  it("skips a record whose owner hid its official album", async () => {
+    const spotifyId = newSpotifyId();
+    const { record } = await placeLibraryRelease(coreDatabase.db, {
+      userId,
+      placement: placement(spotifyId),
+    });
+    await setLibraryItemOfficialUnlinked(coreDatabase.db, scanDatabase.db, {
+      userId,
+      itemId: record.libraryItem.id,
+      unlinked: true,
+    });
+
+    await expect(
+      listSavedSpotifyAlbumsForUser(coreDatabase.db, {
+        userId,
+        spotifyAlbumIds: [spotifyId],
+      }),
+    ).resolves.toEqual([]);
+  });
+
+  it("never reports another user's records", async () => {
+    const spotifyId = newSpotifyId();
+    await placeLibraryRelease(coreDatabase.db, {
+      userId,
+      placement: placement(spotifyId),
+    });
+
+    await expect(
+      listSavedSpotifyAlbumsForUser(coreDatabase.db, {
+        userId: randomUUID(),
+        spotifyAlbumIds: [spotifyId],
+      }),
+    ).resolves.toEqual([]);
+    await expect(
+      listSavedSpotifyAlbumsForUser(coreDatabase.db, {
+        userId,
+        spotifyAlbumIds: [],
+      }),
+    ).resolves.toEqual([]);
+  });
+});
+
+describe("album ratings (ADR-0038)", () => {
+  const newSpotifyId = () => randomUUID().replaceAll("-", "").slice(0, 22);
+  const rate = (
+    spotifyAlbumId: string,
+    rating: number | null,
+    owner: string = userId,
+  ) =>
+    setSpotifyAlbumRating(coreDatabase.db, {
+      userId: owner,
+      spotifyAlbumId,
+      rating,
+    });
+  const ratingsOf = (ids: string[], owner: string = userId) =>
+    listSpotifyAlbumRatingsForUser(coreDatabase.db, {
+      userId: owner,
+      spotifyAlbumIds: ids,
+    });
+
+  function placement(
+    spotifyId: string | null,
+    overrides: { title?: string; label?: string } = {},
+  ) {
+    return {
+      artist: "Rated Album Artist",
+      title: overrides.title ?? `Rated Album ${spotifyId ?? randomUUID()}`,
+      releaseYear: 2003,
+      label: overrides.label ?? "Rating Records",
+      catalogNumber: null,
+      barcode: null,
+      releaseDate: null,
+      country: null,
+      format: null,
+      packaging: null,
+      releaseStatus: null,
+      catalogReference: spotifyId
+        ? {
+            provider: "spotify" as const,
+            releaseGroupId: spotifyId,
+            releaseId: null,
+            sourceUrl: `https://open.spotify.com/album/${spotifyId}`,
+            fetchedAt: new Date().toISOString(),
+          }
+        : null,
+      list: "collection" as const,
+      notes: null,
+      copy: null,
+    };
+  }
+
+  /** A saved record whose shared album is verifiably linked to `spotifyId`. */
+  async function saveLinkedRecord(spotifyId: string, label = "Rating Records") {
+    const title = `Rated Album ${spotifyId}`;
+    const { record } = await placeLibraryRelease(coreDatabase.db, {
+      userId,
+      placement: placement(spotifyId, { title, label }),
+    });
+    const item = await getLibraryItemForUser(coreDatabase.db, scanDatabase.db, {
+      userId,
+      itemId: record.libraryItem.id,
+    });
+    await linkAlbumToSpotifyAlbum(coreDatabase.db, {
+      albumId: item.albumId!,
+      spotifyAlbumId: spotifyId,
+    });
+    return item.id;
+  }
+
+  const readRecord = (itemId: string, owner: string = userId) =>
+    getLibraryItemForUser(coreDatabase.db, scanDatabase.db, {
+      userId: owner,
+      itemId,
+    });
+  const storedRecordRating = async (itemId: string) =>
+    (
+      await coreDatabase.db
+        .select({ rating: libraryItems.rating })
+        .from(libraryItems)
+        .where(eq(libraryItems.id, itemId))
+    )[0]?.rating;
+
+  it("rates an album that is not in the library, changes it, and clears it", async () => {
+    const spotifyId = newSpotifyId();
+    const other = newSpotifyId();
+    expect(await ratingsOf([spotifyId, other])).toEqual([]);
+
+    expect(await rate(spotifyId, 4)).toEqual({
+      spotifyAlbumId: spotifyId,
+      rating: 4,
+    });
+    // The same value again converges on it; a new value replaces it.
+    await rate(spotifyId, 4);
+    expect(await ratingsOf([spotifyId, other])).toEqual([
+      { spotifyAlbumId: spotifyId, rating: 4 },
+    ]);
+    await rate(spotifyId, 2);
+    expect(await ratingsOf([spotifyId])).toEqual([
+      { spotifyAlbumId: spotifyId, rating: 2 },
+    ]);
+    const rows = await coreDatabase.db
+      .select()
+      .from(albumRatings)
+      .where(
+        and(
+          eq(albumRatings.userId, userId),
+          eq(albumRatings.spotifyAlbumId, spotifyId),
+        ),
+      );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.updatedAt.getTime()).toBeGreaterThanOrEqual(
+      rows[0]!.createdAt.getTime(),
+    );
+
+    await rate(spotifyId, null);
+    // Clearing an unrated album is a no-op, not an error.
+    await rate(spotifyId, null);
+    expect(await ratingsOf([spotifyId])).toEqual([]);
+    expect(await ratingsOf([])).toEqual([]);
+  });
+
+  it("keeps each user's ratings to themselves", async () => {
+    const spotifyId = newSpotifyId();
+    const stranger = randomUUID();
+    await coreDatabase.db.insert(users).values({ id: stranger });
+    try {
+      await rate(spotifyId, 5);
+      await rate(spotifyId, 1, stranger);
+      expect(await ratingsOf([spotifyId])).toEqual([
+        { spotifyAlbumId: spotifyId, rating: 5 },
+      ]);
+      expect(await ratingsOf([spotifyId], stranger)).toEqual([
+        { spotifyAlbumId: spotifyId, rating: 1 },
+      ]);
+      // Clearing one user's rating leaves the other's alone.
+      await rate(spotifyId, null, stranger);
+      expect(await ratingsOf([spotifyId])).toEqual([
+        { spotifyAlbumId: spotifyId, rating: 5 },
+      ]);
+    } finally {
+      await coreDatabase.db.delete(users).where(eq(users.id, stranger));
+    }
+  });
+
+  it("shows the album's rating on every saved record of it, saved before or after rating", async () => {
+    const spotifyId = newSpotifyId();
+    // Rated first, never saved: the rating is simply held for the album.
+    await rate(spotifyId, 3);
+    const first = await saveLinkedRecord(spotifyId, "First Press");
+    expect((await readRecord(first)).rating).toBe(3);
+
+    // A second pressing of the same album reads the same rating.
+    const second = await saveLinkedRecord(spotifyId, "Second Press");
+    expect((await readRecord(second)).rating).toBe(3);
+
+    // Changing it from Discover changes it on both records.
+    await rate(spotifyId, 5);
+    expect((await readRecord(first)).rating).toBe(5);
+    expect((await readRecord(second)).rating).toBe(5);
+
+    // Rating a record writes the album's rating, not a rating of its own, so the
+    // other pressing and Discover agree with it.
+    const updated = await updateLibraryItem(coreDatabase.db, scanDatabase.db, {
+      userId,
+      itemId: first,
+      update: { rating: 2 },
+    });
+    expect(updated.rating).toBe(2);
+    expect(await storedRecordRating(first)).toBeNull();
+    expect((await readRecord(second)).rating).toBe(2);
+    expect(await ratingsOf([spotifyId])).toEqual([
+      { spotifyAlbumId: spotifyId, rating: 2 },
+    ]);
+
+    // Clearing from a record clears it everywhere.
+    expect(
+      (
+        await updateLibraryItem(coreDatabase.db, scanDatabase.db, {
+          userId,
+          itemId: second,
+          update: { rating: null },
+        })
+      ).rating,
+    ).toBeNull();
+    expect((await readRecord(first)).rating).toBeNull();
+    expect(await ratingsOf([spotifyId])).toEqual([]);
+
+    // The album page and the favorites list read the same value.
+    await rate(spotifyId, 4);
+    const onPage = await listLibraryItemsForAlbums(
+      coreDatabase.db,
+      scanDatabase.db,
+      { userId, albumIds: [(await readRecord(first)).albumId!] },
+    );
+    expect(onPage.map((item) => item.rating)).toEqual([4, 4]);
+  });
+
+  it("keeps a rating after the record is removed from the library", async () => {
+    const spotifyId = newSpotifyId();
+    const itemId = await saveLinkedRecord(spotifyId);
+    await rate(spotifyId, 5);
+
+    await deleteLibraryItem(coreDatabase.db, scanDatabase.db, {
+      userId,
+      itemId,
+    });
+    expect(await ratingsOf([spotifyId])).toEqual([
+      { spotifyAlbumId: spotifyId, rating: 5 },
+    ]);
+
+    // Saving it again finds the rating waiting.
+    const again = await saveLinkedRecord(spotifyId);
+    expect((await readRecord(again)).rating).toBe(5);
+  });
+
+  it("leaves one user's rating off another user's records of the same album", async () => {
+    const spotifyId = newSpotifyId();
+    const mine = await saveLinkedRecord(spotifyId);
+    const stranger = randomUUID();
+    await coreDatabase.db.insert(users).values({ id: stranger });
+    try {
+      const { record } = await placeLibraryRelease(coreDatabase.db, {
+        userId: stranger,
+        placement: placement(spotifyId, { title: `Rated Album ${spotifyId}` }),
+      });
+      await rate(spotifyId, 5);
+      expect((await readRecord(mine)).rating).toBe(5);
+      expect(
+        (await readRecord(record.libraryItem.id, stranger)).rating,
+      ).toBeNull();
+    } finally {
+      await coreDatabase.db.delete(users).where(eq(users.id, stranger));
+    }
+  });
+
+  it("keeps a rating on a custom record, which has no album to rate", async () => {
+    const { record } = await placeLibraryRelease(coreDatabase.db, {
+      userId,
+      placement: placement(null),
+    });
+    const itemId = record.libraryItem.id;
+    const rated = await updateLibraryItem(coreDatabase.db, scanDatabase.db, {
+      userId,
+      itemId,
+      update: { rating: 4 },
+    });
+    expect(rated.rating).toBe(4);
+    expect(await storedRecordRating(itemId)).toBe(4);
+    expect(
+      (
+        await updateLibraryItem(coreDatabase.db, scanDatabase.db, {
+          userId,
+          itemId,
+          update: { rating: null },
+        })
+      ).rating,
+    ).toBeNull();
+  });
+
+  it("keeps a record's own rating when its owner hides the official album", async () => {
+    const spotifyId = newSpotifyId();
+    const itemId = await saveLinkedRecord(spotifyId);
+    await rate(spotifyId, 5);
+    await setLibraryItemOfficialUnlinked(coreDatabase.db, scanDatabase.db, {
+      userId,
+      itemId,
+      unlinked: true,
+    });
+    // It now reads as a custom entry, so the album's rating is not its rating.
+    expect((await readRecord(itemId)).rating).toBeNull();
+
+    const own = await updateLibraryItem(coreDatabase.db, scanDatabase.db, {
+      userId,
+      itemId,
+      update: { rating: 2 },
+    });
+    expect(own.rating).toBe(2);
+    expect(await storedRecordRating(itemId)).toBe(2);
+    // ...and rating the album afterwards does not disturb it.
+    await rate(spotifyId, 4);
+    expect((await readRecord(itemId)).rating).toBe(2);
+    expect(await storedRecordRating(itemId)).toBe(2);
+
+    // Showing the official album again returns the album's rating.
+    await setLibraryItemOfficialUnlinked(coreDatabase.db, scanDatabase.db, {
+      userId,
+      itemId,
+      unlinked: false,
+    });
+    expect((await readRecord(itemId)).rating).toBe(4);
+  });
+
+  it("carries a rating kept on a record over when its album gains a verified link", async () => {
+    // A record rated while it had no Spotify link (a rating kept on the record).
+    const { record } = await placeLibraryRelease(coreDatabase.db, {
+      userId,
+      placement: placement(null),
+    });
+    const itemId = record.libraryItem.id;
+    await updateLibraryItem(coreDatabase.db, scanDatabase.db, {
+      userId,
+      itemId,
+      update: { rating: 3 },
+    });
+    const spotifyId = newSpotifyId();
+    await linkAlbumToSpotifyAlbum(coreDatabase.db, {
+      albumId: (await readRecord(itemId)).albumId!,
+      spotifyAlbumId: spotifyId,
+    });
+
+    // Both the record and Discover still show it, so nothing is lost on link.
+    expect((await readRecord(itemId)).rating).toBe(3);
+    expect(await ratingsOf([spotifyId])).toEqual([
+      { spotifyAlbumId: spotifyId, rating: 3 },
+    ]);
+
+    // The first album-level write takes over, and clearing it stays cleared
+    // rather than letting the old record rating come back.
+    await rate(spotifyId, 5);
+    expect(await storedRecordRating(itemId)).toBeNull();
+    await rate(spotifyId, null);
+    expect((await readRecord(itemId)).rating).toBeNull();
+    expect(await ratingsOf([spotifyId])).toEqual([]);
+  });
+
+  it("holds each user to a number of rated albums, without blocking changes or clearing", async () => {
+    const limited = randomUUID();
+    await coreDatabase.db.insert(users).values({ id: limited });
+    try {
+      const ids = Array.from(
+        { length: MAX_ALBUM_RATINGS_PER_USER },
+        (_, i) => `lim${i.toString().padStart(19, "0")}`,
+      );
+      for (let start = 0; start < ids.length; start += 1_000) {
+        await coreDatabase.db.insert(albumRatings).values(
+          ids.slice(start, start + 1_000).map((spotifyAlbumId) => ({
+            userId: limited,
+            spotifyAlbumId,
+            rating: 3,
+          })),
+        );
+      }
+
+      await expect(rate(newSpotifyId(), 4, limited)).rejects.toMatchObject({
+        code: "album_rating_limit",
+      });
+      // Changing a rating already held is not a new one, and clearing makes room.
+      await expect(rate(ids[0]!, 5, limited)).resolves.toMatchObject({
+        rating: 5,
+      });
+      await rate(ids[1]!, null, limited);
+      const fresh = newSpotifyId();
+      await expect(rate(fresh, 4, limited)).resolves.toMatchObject({
+        rating: 4,
+      });
+      await expect(rate(newSpotifyId(), 4, limited)).rejects.toMatchObject({
+        code: "album_rating_limit",
+      });
+    } finally {
+      await coreDatabase.db.delete(users).where(eq(users.id, limited));
+    }
+  });
+
+  it("refuses a rating outside 1 to 5 and a malformed album ID at the database", async () => {
+    for (const rating of [0, 6, -1]) {
+      await expect(
+        coreDatabase.db
+          .insert(albumRatings)
+          .values({ userId, spotifyAlbumId: newSpotifyId(), rating }),
+      ).rejects.toThrow();
+    }
+    for (const spotifyAlbumId of [
+      "short",
+      `${newSpotifyId()}x`,
+      "!".repeat(22),
+    ]) {
+      await expect(
+        coreDatabase.db
+          .insert(albumRatings)
+          .values({ userId, spotifyAlbumId, rating: 3 }),
+      ).rejects.toThrow();
+    }
+  });
+
+  it("removes a user's ratings with the account", async () => {
+    const leaving = randomUUID();
+    await coreDatabase.db.insert(users).values({ id: leaving });
+    const spotifyId = newSpotifyId();
+    await rate(spotifyId, 4, leaving);
+    expect(await ratingsOf([spotifyId], leaving)).toHaveLength(1);
+
+    await coreDatabase.db.delete(users).where(eq(users.id, leaving));
+    expect(
+      await coreDatabase.db
+        .select()
+        .from(albumRatings)
+        .where(eq(albumRatings.userId, leaving)),
+    ).toEqual([]);
+    // The user's own rating is untouched.
+    await rate(spotifyId, 1);
+    expect(await ratingsOf([spotifyId])).toEqual([
+      { spotifyAlbumId: spotifyId, rating: 1 },
+    ]);
+  });
+});
+
+describe("community album ratings (ADR-0039)", () => {
+  const newSpotifyId = () => randomUUID().replaceAll("-", "").slice(0, 22);
+  const rate = (owner: string, spotifyAlbumId: string, rating: number | null) =>
+    setSpotifyAlbumRating(coreDatabase.db, {
+      userId: owner,
+      spotifyAlbumId,
+      rating,
+    });
+  const community = (ids: string[]) =>
+    listCommunityRatings(coreDatabase.db, { spotifyAlbumIds: ids });
+
+  async function withRaters<T>(
+    count: number,
+    run: (raters: string[]) => Promise<T>,
+  ): Promise<T> {
+    const raters = Array.from({ length: count }, () => randomUUID());
+    await coreDatabase.db.insert(users).values(raters.map((id) => ({ id })));
+    try {
+      return await run(raters);
+    } finally {
+      for (const id of raters) {
+        await coreDatabase.db.delete(users).where(eq(users.id, id));
+      }
+    }
+  }
+
+  it("shows nothing about an album until enough people have rated it", async () => {
+    await withRaters(COMMUNITY_MIN_RATERS, async (raters) => {
+      const spotifyId = newSpotifyId();
+      // One fewer than the minimum: not even a count is returned.
+      for (const rater of raters.slice(0, COMMUNITY_MIN_RATERS - 1)) {
+        await rate(rater, spotifyId, 5);
+      }
+      expect(await community([spotifyId])).toEqual([]);
+
+      // The next rating crosses the line.
+      await rate(raters[COMMUNITY_MIN_RATERS - 1]!, spotifyId, 3);
+      const [shown] = await community([spotifyId]);
+      expect(shown).toMatchObject({
+        spotifyAlbumId: spotifyId,
+        count: COMMUNITY_MIN_RATERS,
+      });
+      expect(shown!.average).toBeCloseTo(
+        (5 * (COMMUNITY_MIN_RATERS - 1) + 3) / COMMUNITY_MIN_RATERS,
+      );
+
+      // Someone clearing their rating takes it back below the line.
+      await rate(raters[0]!, spotifyId, null);
+      expect(await community([spotifyId])).toEqual([]);
+    });
+  });
+
+  it("counts every user's rating, the caller's included, and returns no one's identity", async () => {
+    await withRaters(COMMUNITY_MIN_RATERS - 1, async (raters) => {
+      const spotifyId = newSpotifyId();
+      for (const rater of raters) await rate(rater, spotifyId, 4);
+      expect(await community([spotifyId])).toEqual([]);
+
+      // The signed-in test user is the fifth rater.
+      await rate(userId, spotifyId, 2);
+      const rows = await community([spotifyId]);
+      expect(rows).toHaveLength(1);
+      expect(Object.keys(rows[0]!).sort()).toEqual([
+        "average",
+        "count",
+        "spotifyAlbumId",
+      ]);
+      expect(rows[0]!.average).toBeCloseTo(
+        (4 * (COMMUNITY_MIN_RATERS - 1) + 2) / COMMUNITY_MIN_RATERS,
+      );
+    });
+  });
+
+  it("answers only for the albums asked about and ignores duplicates", async () => {
+    await withRaters(COMMUNITY_MIN_RATERS, async (raters) => {
+      const shown = newSpotifyId();
+      const hidden = newSpotifyId();
+      for (const rater of raters) await rate(rater, shown, 4);
+      await rate(raters[0]!, hidden, 5);
+
+      expect(
+        (await community([shown, hidden, shown])).map((r) => r.spotifyAlbumId),
+      ).toEqual([shown]);
+      expect(await community([hidden])).toEqual([]);
+      expect(await community([])).toEqual([]);
+    });
+  });
+
+  it("lists the community's top albums among those enough people rated, damped for few raters", async () => {
+    await withRaters(COMMUNITY_MIN_RATERS * 2, async (raters) => {
+      const loved = newSpotifyId();
+      const liked = newSpotifyId();
+      const barely = newSpotifyId();
+      const hidden = newSpotifyId();
+      for (const rater of raters) await rate(rater, loved, 5);
+      for (const rater of raters) await rate(rater, liked, 4);
+      for (const rater of raters.slice(0, COMMUNITY_MIN_RATERS)) {
+        await rate(rater, barely, 5);
+      }
+      for (const rater of raters.slice(0, COMMUNITY_MIN_RATERS - 1)) {
+        await rate(rater, hidden, 5);
+      }
+
+      const top = await listTopCommunityAlbums(coreDatabase.db, {
+        limit: 100,
+      });
+      const ids = top.map((row) => row.spotifyAlbumId);
+      // Below the minimum never appears, however high its average.
+      expect(ids).not.toContain(hidden);
+      // Same average, more raters, ranks first; a lower average ranks below.
+      expect(ids.indexOf(loved)).toBeLessThan(ids.indexOf(barely));
+      expect(ids.indexOf(loved)).toBeLessThan(ids.indexOf(liked));
+      expect(top.find((row) => row.spotifyAlbumId === loved)).toMatchObject({
+        average: 5,
+        count: COMMUNITY_MIN_RATERS * 2,
+      });
+
+      // The whole list is in the order of the damped score, whatever else is in
+      // the table, so the SQL ordering and the domain function agree.
+      const [{ mean }] = (
+        await coreDatabase.db.execute<{ mean: number }>(
+          sql`select avg(rating)::float8 as mean from core.album_ratings`,
+        )
+      ).rows;
+      const scores = (
+        await listTopCommunityAlbums(coreDatabase.db, { limit: 100 })
+      ).map((row) => communityScore(row.average, row.count, Number(mean)));
+      for (let index = 1; index < scores.length; index += 1) {
+        expect(scores[index - 1]!).toBeGreaterThanOrEqual(
+          scores[index]! - 1e-9,
+        );
+      }
+
+      // The limit is honored.
+      expect(
+        await listTopCommunityAlbums(coreDatabase.db, { limit: 1 }),
+      ).toHaveLength(1);
+    });
+  });
+
+  it("lists every album the user rated, newest change first among equals, with record ratings as a fallback", async () => {
+    const own = randomUUID();
+    await coreDatabase.db.insert(users).values({ id: own });
+    try {
+      const first = newSpotifyId();
+      const second = newSpotifyId();
+      await rate(own, first, 5);
+      await rate(own, second, 2);
+      await rate(own, second, 4);
+
+      const rows = await listAllSpotifyAlbumRatingsForUser(coreDatabase.db, {
+        userId: own,
+      });
+      expect(
+        rows.map((row) => [row.spotifyAlbumId, row.rating]).sort(),
+      ).toEqual(
+        [
+          [first, 5],
+          [second, 4],
+        ].sort(),
+      );
+      for (const row of rows) expect(row.ratedAt).toBeInstanceOf(Date);
+
+      // Another user's ratings are never part of it.
+      await rate(userId, newSpotifyId(), 1);
+      expect(
+        (
+          await listAllSpotifyAlbumRatingsForUser(coreDatabase.db, {
+            userId: own,
+          })
+        ).length,
+      ).toBe(2);
+      expect(
+        await listAllSpotifyAlbumRatingsForUser(coreDatabase.db, {
+          userId: randomUUID(),
+        }),
+      ).toEqual([]);
+    } finally {
+      await coreDatabase.db.delete(users).where(eq(users.id, own));
+    }
   });
 });

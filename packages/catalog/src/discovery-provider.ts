@@ -38,6 +38,8 @@ export interface GetDiscoveryAlbumSummariesInput {
    * a time instead of fanning out one upstream call per record.
    */
   maxFetches: number;
+  /** Also fill in each album's `genres`. Off by default: a cover needs none. */
+  includeGenres?: boolean;
   userId: string;
 }
 

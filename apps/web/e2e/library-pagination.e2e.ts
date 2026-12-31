@@ -113,7 +113,7 @@ test("shows the next page of a searched list, pages the API without duplicates, 
   expect(exported.headers()["content-disposition"]).toContain("wishlist.csv");
   const lines = (await exported.text()).split("\r\n").filter(Boolean);
   expect(lines[0]).toBe(
-    "artist,title,releaseYear,label,format,country,list,notes,copyCount",
+    "artist,title,releaseYear,label,format,country,list,notes,copyCount,rating",
   );
   expect(lines.slice(1).map((line) => line.split(",")[1])).toEqual(titles);
 });

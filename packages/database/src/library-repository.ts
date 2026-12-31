@@ -8,6 +8,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  max,
   or,
   sql,
   type SQL,
@@ -39,11 +40,14 @@ import type {
   CoreTransaction,
   ScanDatabase,
 } from "./database.ts";
+import { writeSpotifyAlbumRating } from "./album-rating-repository.ts";
 import { decodeLibraryCursor, encodeLibraryCursor } from "./library-cursor.ts";
 import { hashJson } from "./release-resolution.ts";
 import { DatabaseCommandError } from "./scan-repository.ts";
 import {
+  albumRatings,
   albums,
+  catalogReferences,
   imageAssets,
   libraryCopies,
   libraryItems,
@@ -215,6 +219,144 @@ export async function listLibraryItemsForAlbums(
   return attachCopiesAndSerialize(db, scanDb, input.userId, rows);
 }
 
+/**
+ * Where the user has already saved the given Spotify albums, so search results
+ * and an album's detail page can show "In collection" and offer to remove it
+ * instead of offering to add it again.
+ *
+ * A record counts as a Spotify album when its shared album row carries the
+ * verified link (`albums.spotify_album_id`, ADR-0037), or when it was saved from
+ * that Spotify album (a `catalog_references` album row, ADR-0019) — a save from
+ * search lands on the second until the first lookup verifies it. A record whose
+ * owner hid its official album reads as a custom entry (ADR-0036), so it is not
+ * reported here. Only the caller's own rows are read.
+ *
+ * One Spotify album can have several records (one per pressing), so the result
+ * is a row per record rather than a map.
+ */
+export async function listSavedSpotifyAlbumsForUser(
+  db: Pick<CoreDatabase, "select">,
+  input: { userId: string; spotifyAlbumIds: readonly string[] },
+): Promise<
+  Array<{
+    spotifyAlbumId: string;
+    itemId: string;
+    list: LibraryList;
+    copyCount: number;
+  }>
+> {
+  const spotifyAlbumIds = [...new Set(input.spotifyAlbumIds)];
+  if (!spotifyAlbumIds.length) return [];
+
+  const [linked, referenced] = await Promise.all([
+    db
+      .select({ spotifyAlbumId: albums.spotifyAlbumId, albumId: albums.id })
+      .from(albums)
+      .where(inArray(albums.spotifyAlbumId, spotifyAlbumIds)),
+    db
+      .select({
+        spotifyAlbumId: catalogReferences.externalId,
+        albumId: catalogReferences.albumId,
+      })
+      .from(catalogReferences)
+      .where(
+        and(
+          eq(catalogReferences.provider, "spotify"),
+          eq(catalogReferences.entityType, "album"),
+          inArray(catalogReferences.externalId, spotifyAlbumIds),
+        ),
+      ),
+  ]);
+
+  // Every shared album row each requested Spotify album can stand for.
+  const spotifyIdsByAlbum = new Map<string, Set<string>>();
+  for (const { spotifyAlbumId, albumId } of [...linked, ...referenced]) {
+    if (!spotifyAlbumId || !albumId) continue;
+    const known = spotifyIdsByAlbum.get(albumId) ?? new Set<string>();
+    known.add(spotifyAlbumId);
+    spotifyIdsByAlbum.set(albumId, known);
+  }
+  if (!spotifyIdsByAlbum.size) return [];
+
+  const items = await db
+    .select({
+      itemId: libraryItems.id,
+      list: libraryItems.list,
+      albumId: releases.albumId,
+    })
+    .from(libraryItems)
+    .innerJoin(releases, eq(releases.id, libraryItems.releaseId))
+    .where(
+      and(
+        eq(libraryItems.userId, input.userId),
+        isNull(libraryItems.officialUnlinkedAt),
+        inArray(releases.albumId, [...spotifyIdsByAlbum.keys()]),
+      ),
+    )
+    .orderBy(asc(libraryItems.createdAt), asc(libraryItems.id))
+    .limit(MAX_SAVED_ALBUM_ITEMS);
+  if (!items.length) return [];
+
+  const copyCounts = new Map(
+    (
+      await db
+        .select({ itemId: libraryCopies.libraryItemId, value: count() })
+        .from(libraryCopies)
+        .where(
+          inArray(
+            libraryCopies.libraryItemId,
+            items.map((item) => item.itemId),
+          ),
+        )
+        .groupBy(libraryCopies.libraryItemId)
+    ).map((row) => [row.itemId, row.value]),
+  );
+
+  return items.flatMap((item) =>
+    [...(spotifyIdsByAlbum.get(item.albumId) ?? [])]
+      // An album row reached through a requested ID is only that ID's saved
+      // record; it is never reported under an ID the caller did not ask about.
+      .filter((spotifyAlbumId) => spotifyAlbumIds.includes(spotifyAlbumId))
+      .map((spotifyAlbumId) => ({
+        spotifyAlbumId,
+        itemId: item.itemId,
+        list: item.list,
+        copyCount: copyCounts.get(item.itemId) ?? 0,
+      })),
+  );
+}
+
+/**
+ * Spotify IDs of the albums the user most recently saved, as a sign of taste for
+ * recommendations (ADR-0039). Only albums with a verified link count, and not
+ * records whose owner hid the official album. One entry per album, however many
+ * pressings are saved. Only the caller's own rows are read.
+ */
+export async function listRecentSpotifyAlbumIdsForUser(
+  db: Pick<CoreDatabase, "select">,
+  input: { userId: string; limit: number },
+): Promise<string[]> {
+  const rows = await db
+    .select({ spotifyAlbumId: albums.spotifyAlbumId })
+    .from(libraryItems)
+    .innerJoin(releases, eq(releases.id, libraryItems.releaseId))
+    .innerJoin(albums, eq(albums.id, releases.albumId))
+    .where(
+      and(
+        eq(libraryItems.userId, input.userId),
+        isNull(libraryItems.officialUnlinkedAt),
+        isNotNull(albums.spotifyAlbumId),
+      ),
+    )
+    .groupBy(albums.spotifyAlbumId)
+    .orderBy(desc(max(libraryItems.createdAt)), asc(albums.spotifyAlbumId))
+    .limit(input.limit);
+  return rows.flatMap((row) => row.spotifyAlbumId ?? []);
+}
+
+/** Records one lookup of saved Spotify albums returns at most. */
+const MAX_SAVED_ALBUM_ITEMS = 250;
+
 export async function getLibraryItemForUser(
   db: CoreDatabase,
   scanDb: ScanDatabase,
@@ -367,6 +509,29 @@ export async function updateLibraryItem(
     }
 
     const now = new Date();
+
+    // A rating belongs to the album (ADR-0038): on a record whose album has a
+    // verified Spotify link it is written to the album rating every surface
+    // reads, and the record keeps none of its own. A custom entry, or a record
+    // whose owner hid the official album, has no album to rate and keeps its own.
+    let rating = item.rating;
+    if (input.update.rating !== undefined) {
+      const spotifyAlbumId = item.officialUnlinkedAt
+        ? null
+        : await selectLinkedSpotifyAlbumId(transaction, item.releaseId);
+      if (spotifyAlbumId) {
+        await writeSpotifyAlbumRating(transaction, {
+          userId: input.userId,
+          spotifyAlbumId,
+          rating: input.update.rating,
+          now,
+        });
+        rating = null;
+      } else {
+        rating = input.update.rating;
+      }
+    }
+
     await transaction
       .update(libraryItems)
       .set({
@@ -377,6 +542,7 @@ export async function updateLibraryItem(
           input.update.favorite !== undefined
             ? resolveFavoritedAt(item.favoritedAt, input.update.favorite, now)
             : item.favoritedAt,
+        rating,
         updatedAt: now,
       })
       .where(eq(libraryItems.id, item.id));
@@ -416,6 +582,20 @@ export async function updateLibraryItem(
     }
     return result;
   });
+}
+
+/** The Spotify album a release's shared album is verifiably linked to, if any. */
+async function selectLinkedSpotifyAlbumId(
+  transaction: CoreTransaction,
+  releaseId: string,
+): Promise<string | null> {
+  const [row] = await transaction
+    .select({ spotifyAlbumId: albums.spotifyAlbumId })
+    .from(releases)
+    .innerJoin(albums, eq(albums.id, releases.albumId))
+    .where(eq(releases.id, releaseId))
+    .limit(1);
+  return row?.spotifyAlbumId ?? null;
 }
 
 /**
@@ -806,6 +986,11 @@ async function selectLibraryItemRows(
       notes: libraryItems.notes,
       confirmedFromScanId: libraryItems.confirmedFromScanId,
       favoritedAt: libraryItems.favoritedAt,
+      // The album's rating (ADR-0038) over a record-level one: only a record
+      // with no verified, unhidden album link keeps a rating of its own.
+      rating: sql<
+        number | null
+      >`coalesce(${albumRatings.rating}, ${libraryItems.rating})`,
       officialUnlinkedAt: libraryItems.officialUnlinkedAt,
       // The shared album's own state: the verified Spotify link and when a
       // lookup last ran on it (ADR-0037).
@@ -839,6 +1024,14 @@ async function selectLibraryItemRows(
     .from(libraryItems)
     .innerJoin(releases, eq(releases.id, libraryItems.releaseId))
     .innerJoin(albums, eq(albums.id, releases.albumId))
+    .leftJoin(
+      albumRatings,
+      and(
+        eq(albumRatings.userId, libraryItems.userId),
+        eq(albumRatings.spotifyAlbumId, albums.spotifyAlbumId),
+        isNull(libraryItems.officialUnlinkedAt),
+      ),
+    )
     .where(
       and(
         eq(libraryItems.userId, input.userId),
@@ -925,6 +1118,7 @@ async function attachCopiesAndSerialize(
       albumId: row.albumId,
       ...officialAlbumState(row, now),
       favoritedAt: row.favoritedAt ? row.favoritedAt.toISOString() : null,
+      rating: row.rating,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
     };

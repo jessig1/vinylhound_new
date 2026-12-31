@@ -132,6 +132,15 @@ const SpotifyTokenSchema = z
   })
   .passthrough();
 
+/** `GET /artists?ids=` answers at most this many artists per request. */
+const SPOTIFY_ARTIST_BATCH_SIZE = 50;
+/** After a failed genre lookup, how long albums go without before asking again. */
+const GENRE_RETRY_MS = 60_000;
+
+const SpotifyArtistBatchSchema = z
+  .object({ artists: z.array(SpotifyArtistSchema.nullable()) })
+  .passthrough();
+
 /** `GET /albums?ids=` answers at most this many albums per request. */
 const SPOTIFY_ALBUM_BATCH_SIZE = 20;
 
@@ -165,6 +174,15 @@ export interface SpotifyDiscoveryOptions {
   notFoundCacheTtlMs?: number;
   maxCacheEntries?: number;
   timeoutMs?: number;
+  /**
+   * Extra tries after a timeout, a dropped connection or a 5xx from Spotify.
+   * These are usually over in a moment, and without a retry each one surfaced
+   * to the reader as a 502 on an album they had just clicked. A rate limit, a
+   * 4xx or rejected credentials is never retried. Default 2; 0 turns it off.
+   */
+  maxRetries?: number;
+  /** Pause before the first retry; each further retry waits one step longer. Default 250. */
+  retryDelayMs?: number;
   now?: () => number;
 }
 
@@ -180,6 +198,8 @@ export function createSpotifyDiscovery(
   const request = options.fetch ?? fetch;
   const now = options.now ?? Date.now;
   const timeoutMs = options.timeoutMs ?? 10_000;
+  const maxRetries = Math.max(0, options.maxRetries ?? 2);
+  const retryDelayMs = Math.max(0, options.retryDelayMs ?? 250);
   const cacheTtlMs = options.cacheTtlMs ?? 60 * 60 * 1_000;
   const albumCacheTtlMs = options.albumCacheTtlMs ?? 6 * 60 * 60 * 1_000;
   const notFoundCacheTtlMs = options.notFoundCacheTtlMs ?? 5 * 60 * 1_000;
@@ -283,10 +303,32 @@ export function createSpotifyDiscovery(
       }
     }
 
-    let response = await attempt(await accessToken());
-    if (response.status === 401) {
+    async function send() {
+      const first = await attempt(await accessToken());
       // The cached token was revoked or expired early; mint a fresh one once.
-      response = await attempt(await accessToken(true));
+      return first.status === 401 ? attempt(await accessToken(true)) : first;
+    }
+
+    let response: Response | undefined;
+    for (let retry = 0; ; retry += 1) {
+      const lastTry = retry >= maxRetries;
+      try {
+        response = await send();
+      } catch (error) {
+        // Only "Spotify could not be reached" is worth another go; a token
+        // refusal or a malformed token response will fail the same way again.
+        const transient =
+          isDiscoveryProviderError(error) &&
+          error.retryable &&
+          error.category === "provider_unavailable";
+        if (lastTry || !transient) throw error;
+        await pause(retryDelayMs * (retry + 1));
+        continue;
+      }
+      if (response.status < 500 || lastTry) break;
+      // Release the failed response's connection before asking again.
+      await response.body?.cancel().catch(() => undefined);
+      await pause(retryDelayMs * (retry + 1));
     }
 
     if (response.status === 429) {
@@ -422,6 +464,75 @@ export function createSpotifyDiscovery(
     return parsed.success ? (toAlbum(parsed.data)[0] ?? null) : null;
   }
 
+  let genresRetryAt = 0;
+
+  /**
+   * Gives each album its artist's genres. Spotify has a `genres` field on albums
+   * but leaves it empty, so the artist's are the only ones there are. One batched
+   * request covers every artist not already cached.
+   *
+   * Genres are an extra: any failure leaves them off the albums and is never
+   * raised, and stops further attempts for a minute so a page that cannot have
+   * them is not slowed by asking each time.
+   */
+  async function withGenres<T extends DiscoveryAlbum>(
+    albums: T[],
+  ): Promise<T[]> {
+    const wanted = [...new Set(albums.flatMap((album) => album.artistIds))];
+    const genres = new Map<string, string[]>();
+    const cold: string[] = [];
+    for (const id of wanted) {
+      const cached = cache.get(`genres:${id}`);
+      if (cached === undefined) cold.push(id);
+      else genres.set(id, cached as string[]);
+    }
+
+    if (cold.length && now() >= genresRetryAt) {
+      try {
+        for (
+          let start = 0;
+          start < cold.length;
+          start += SPOTIFY_ARTIST_BATCH_SIZE
+        ) {
+          const ids = cold.slice(start, start + SPOTIFY_ARTIST_BATCH_SIZE);
+          const parsed = SpotifyArtistBatchSchema.safeParse(
+            await callApi(
+              "/artists",
+              new URLSearchParams({ ids: ids.join(",") }),
+            ),
+          );
+          if (!parsed.success) {
+            genresRetryAt = now() + GENRE_RETRY_MS;
+            break;
+          }
+          const found = new Map(
+            parsed.data.artists.flatMap((artist) =>
+              artist ? [[artist.id, artist.genres ?? []] as const] : [],
+            ),
+          );
+          for (const id of ids) {
+            const list = (found.get(id) ?? []).slice(0, 20);
+            genres.set(id, list);
+            cache.set(`genres:${id}`, list, albumCacheTtlMs);
+          }
+        }
+      } catch (error) {
+        if (!isDiscoveryProviderError(error)) throw error;
+        genresRetryAt = now() + GENRE_RETRY_MS;
+      }
+    }
+
+    return albums.map((album) => {
+      // The first credited artist with any genres speaks for the album.
+      const known = album.artistIds.flatMap((id) => {
+        const list = genres.get(id);
+        return list ? [list] : [];
+      });
+      if (!known.length) return album;
+      return { ...album, genres: known.find((list) => list.length) ?? [] };
+    });
+  }
+
   async function getArtistAlbums(id: string): Promise<DiscoveryAlbum[]> {
     const albums: DiscoveryAlbum[] = [];
     for (
@@ -487,13 +598,14 @@ export function createSpotifyDiscovery(
         );
       }
 
+      const albums = (parsed.data.albums?.items ?? []).flatMap((album) =>
+        album ? toAlbum(album) : [],
+      );
       return DiscoverySearchResultsSchema.parse({
         artists: (parsed.data.artists?.items ?? []).flatMap((artist) =>
           artist ? toArtist(artist) : [],
         ),
-        albums: (parsed.data.albums?.items ?? []).flatMap((album) =>
-          album ? toAlbum(album) : [],
-        ),
+        albums: await withGenres(albums),
         tracks: (parsed.data.tracks?.items ?? []).flatMap((track) =>
           track ? toTrack(track, null) : [],
         ),
@@ -524,7 +636,11 @@ export function createSpotifyDiscovery(
         );
       }
 
-      return { artist, albums };
+      // The artist's own genres are already here, so no lookup is needed.
+      return {
+        artist,
+        albums: albums.map((album) => ({ ...album, genres: artist.genres })),
+      };
     },
 
     async getAlbum({
@@ -566,7 +682,9 @@ export function createSpotifyDiscovery(
         barcode:
           nonEmpty(parsed.data.external_ids?.upc) ??
           nonEmpty(parsed.data.external_ids?.ean),
-        genres: (parsed.data.genres ?? []).slice(0, 20),
+        genres: parsed.data.genres?.length
+          ? parsed.data.genres.slice(0, 20)
+          : ((await withGenres([album]))[0]?.genres ?? []),
         tracks: tracks.slice(0, 200),
       });
       if (!detail.success) {
@@ -582,6 +700,7 @@ export function createSpotifyDiscovery(
     async getAlbumSummaries({
       albumIds,
       maxFetches,
+      includeGenres = false,
     }: GetDiscoveryAlbumSummariesInput): Promise<DiscoveryAlbumSummaries> {
       const found = new Map<string, DiscoveryAlbum>();
       const missing = new Set<string>();
@@ -672,9 +791,10 @@ export function createSpotifyDiscovery(
 
       return finish();
 
-      function finish(): DiscoveryAlbumSummaries {
+      async function finish(): Promise<DiscoveryAlbumSummaries> {
+        const albums = [...found.values()];
         return {
-          albums: [...found.values()],
+          albums: includeGenres ? await withGenres(albums) : albums,
           pendingIds: [...pending].filter(
             (id) => !found.has(id) && !missing.has(id),
           ),
@@ -690,6 +810,12 @@ export function createSpotifyDiscovery(
  * text. Both are read defensively: a failure to parse the explanation must
  * never replace the original failure.
  */
+function pause(ms: number) {
+  return ms > 0
+    ? new Promise<void>((resolve) => setTimeout(resolve, ms))
+    : Promise.resolve();
+}
+
 async function readFailureReason(response: Response) {
   try {
     const text = (await response.text()).trim();

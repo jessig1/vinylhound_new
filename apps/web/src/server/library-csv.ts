@@ -16,6 +16,9 @@ export const LIBRARY_CSV_COLUMNS = [
   "list",
   "notes",
   "copyCount",
+  // Appended last (ADR-0038), so a spreadsheet or script that reads the
+  // earlier columns by position keeps working. Empty when the record is unrated.
+  "rating",
 ] as const;
 
 export const CSV_LINE_END = "\r\n";
@@ -36,6 +39,7 @@ export function libraryCsvLine(item: LibraryItemResult) {
       item.list,
       item.notes ?? "",
       item.copyCount.toString(),
+      item.rating?.toString() ?? "",
     ]
       .map(csvEscape)
       .join(",") + CSV_LINE_END

@@ -1,0 +1,20 @@
+{
+  "frozenAt": "2026-12-29",
+  "origin": "Emitted by GET /library/spotify-albums since 2026-12-29: one row per saved record for the Spotify albums asked about, here one album in the collection with a copy and one on the wishlist.",
+  "value": {
+    "saved": [
+      {
+        "spotifyAlbumId": "1weenld61qoidwYuZ1GESA",
+        "itemId": "5e6f7a8b-9c0d-4e1f-8a3b-4c5d6e7f8a11",
+        "list": "collection",
+        "copyCount": 1
+      },
+      {
+        "spotifyAlbumId": "4weenld61qoidwYuZ1GESA",
+        "itemId": "6f7a8b9c-0d1e-4f2a-9b4c-5d6e7f8a9b12",
+        "list": "wishlist",
+        "copyCount": 0
+      }
+    ]
+  }
+}

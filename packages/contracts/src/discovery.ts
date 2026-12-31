@@ -54,6 +54,12 @@ export const DiscoveryAlbumSchema = z
     totalTracks: z.number().int().nonnegative().nullable(),
     coverUrl: z.url().nullable(),
     externalUrl: z.url(),
+    /**
+     * The genres of the album's artist, because Spotify leaves an album's own
+     * genres empty. Empty means none are listed; absent means they were not
+     * looked up or could not be.
+     */
+    genres: z.array(z.string().trim().min(1).max(100)).max(20).optional(),
   })
   .strict();
 
@@ -96,6 +102,7 @@ export const DiscoverySearchResponseSchema =
 export const DiscoveryAlbumDetailSchema = DiscoveryAlbumSchema.extend({
   label: z.string().trim().min(1).max(255).nullable(),
   barcode: z.string().trim().min(1).max(255).nullable(),
+  /** The album's own genres when Spotify lists any, otherwise its artist's. */
   genres: z.array(z.string().trim().min(1).max(100)).max(20),
   tracks: z.array(DiscoveryTrackSchema).max(200),
 }).strict();
@@ -145,6 +152,11 @@ export const DiscoveryAlbumSummariesQuerySchema = z
       .pipe(z.array(DiscoveryIdSchema).min(1).max(MAX_ALBUM_SUMMARY_IDS)),
     /** Most albums to fetch from the provider for this call; the rest are pending. */
     maxFetches: z.coerce.number().int().min(0).max(40).default(20),
+    /** Also look up each album's genres, one extra provider call per 50 artists. */
+    includeGenres: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
   })
   .strict();
 

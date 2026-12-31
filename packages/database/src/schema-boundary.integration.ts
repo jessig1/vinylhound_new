@@ -160,6 +160,7 @@ describe("scan/core schema boundary (P4.2 Task 7)", () => {
     ];
     const coreTables = [
       "users",
+      "album_ratings",
       "albums",
       "releases",
       "catalog_references",

@@ -45,10 +45,14 @@ const BROWSER_PARSED_RESPONSES = [
   "PlaceLibraryReleaseResponseSchema",
   "ResolveOfficialMatchesResponseSchema",
   "RetryScanResponseSchema",
+  "SavedSpotifyAlbumsResponseSchema",
   "SearchCatalogReleasesResponseSchema",
   "SignedImageReadSchema",
   "SignedUploadSchema",
+  "SpotifyAlbumRatingResponseSchema",
+  "SpotifyAlbumRatingsResponseSchema",
   "SubmitScanResponseSchema",
+  "UpdateLibraryItemResponseSchema",
 ] as const;
 
 const fixtures = loadContractFixtures();

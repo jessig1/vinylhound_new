@@ -50,6 +50,49 @@ On the dashboard, the row and **View details** link under **Latest scans**
 open the saved record directly. A scan without a saved record opens its scan
 result page so the collector can check its status or review the match.
 
+A collector can also add an album without scanning it. Search suggestions on the
+dashboard, the album cards on **Discover**, every release on an artist's
+discography page, and an album's own page each offer **Collection** and
+**Wishlist**; clicking an album opens its details. An album's back link returns
+to where it was opened from — the search results, the artist's discography, or
+the dashboard — and backs out one step at a time (search, artist, album). The
+origin travels in the address as `?from=`, so it survives a reload or a shared
+link, and only known in-app pages are followed. An album
+the collector already has shows where it is instead, with **Remove** (after a
+confirmation that names the copies it takes with it). A wishlist album can be
+moved to the collection; moving an owned album back to the wishlist stays on the
+record's own page, behind removing its copies. An album saved under several
+pressings points to those records rather than removing one by guess.
+
+A collector can rate an album from 1 to 5 stars and clear the rating again:
+straight from its card on the collection or wishlist grid, from the record's own
+page or the shared album page, and from Discover (search results, an artist's
+albums and an album's page) without saving the album first. There is one rating
+per album, so every pressing of it and every page show the same stars. The
+rating is the collector's alone: no one else sees which albums they rated or
+what they gave them. It stays when a record is removed, so saving the album
+again finds it, and goes only with the account. The dashboard's search
+suggestions do not offer rating yet, and the grids cannot yet sort or filter by
+rating.
+
+**Discover**, before a search, recommends albums and keeps ratings one click away.
+"Recommended for you" shows six albums, with more albums and artists behind "Show
+more"; each album's "Why this?" says what led to it. "Your ratings" and "Community
+favorites" are single lines that open for the detail: how the collector's stars are
+spread, the genres and albums they rate highest, and the albums everyone rates
+highest. Typing a search replaces all of it with results.
+
+Recommendations weigh the collector's own ratings, the albums they saved, the genres
+those share, and community averages. They leave out anything already rated or saved,
+other editions of it, and artists the collector rates poorly. They need Spotify; the
+ratings show without it. Community figures are anonymous: an album's average and
+number of ratings appear only once at least five people have rated it. Each person's
+ratings count toward them without a name, and there is no way to opt out yet.
+
+Albums show their genres on Discover and on their own page. Spotify lists genres for
+artists and not for albums, so an album shows its artist's. See
+[ADR-0039](decisions/0039-community-album-ratings.md).
+
 ## Product success signals
 
 - Confirmation rate without edits for the representative eval set.
